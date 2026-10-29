@@ -1,0 +1,650 @@
+import io
+import math
+import os
+import re
+import struct
+import wave
+from datetime import date
+
+import streamlit as st
+from dotenv import load_dotenv
+from groq import Groq
+
+load_dotenv()
+
+MODEL = "openai/gpt-oss-120b"
+
+MODES = {
+    "🧠 Samjhao": "Topic ko bilkul basic se, step by step samjhao.",
+    "🍵 Desi misaal": "Topic ko Pakistani rozmarra zindagi ki misalon (chai, rickshaw, cricket, bazaar, load shedding) se samjhao.",
+    "📝 Quiz": "Is topic par 3 MCQs pucho, aik aik karke. Pehle sirf pehla sawal do, jawab ka intezar karo, phir sahi ya ghalat batao aur agla sawal do.",
+    "⚡ Mukhtasar": "Sirf 5 bullet points mein khulasa do, exam se pehle revision ke liye.",
+}
+LEVELS = ["Matric", "Inter (FSc/FA)", "University"]
+
+EXAMPLES = [
+    "Photosynthesis kya hota hai?",
+    "Newton ke teen laws samjhao",
+    "Python mein loop kaise kaam karta hai?",
+    "Inflation kya hota hai?",
+]
+
+TIPS = [
+    "25 minute padho, 5 minute break lo (Pomodoro).",
+    "Jo padha hai usay apne alfaaz mein kisi ko samjhao, yaad ho jayega.",
+    "Raat ko neend poori lo, yaad dasht neend mein pakki hoti hai.",
+    "Sirf parhne ke bajaye khud se sawal banao aur jawab do.",
+    "Mushkil topic subah ke waqt parho jab dimagh fresh ho.",
+    "Aik waqt mein aik hi topic par focus karo, phone door rakho.",
+    "Hafte ke end par purane topics ka dobara revision karo.",
+]
+
+BUBBLES = {
+    "hello": ["Assalam o alaikum! Aaj kya parhein? 👋"],
+    "think": ["Hmm, soch raha hoon... 🤔"],
+    "answer": ["Achha sawal! 🎓", "Lo, samjha diya! ✨", "Aur poochho, main yahin hoon! 😄"],
+    "correct": ["Bilkul sahi! 🎉", "Shabash! Aap genius ho! 🌟", "Wah wah! Sahi jawab! 👏"],
+    "wrong": ["Oho! Koi baat nahi, dobara try karo 💪", "Thoda aur ghaur karo, ho jayega 🥺", "Ghalat, magar seekhna isi ko kehte hain 📖"],
+    "error": ["Oh no, kuch masla ho gaya 😢"],
+}
+
+AV_USER, AV_BOT = "🧑‍🎓", "🎓"
+
+
+# ---------------------------------------------------------------- Parrot (front view, har mood ka alag SVG)
+def parrot_svg(mood):
+    tail = (
+        "<path d='M58 140 Q48 166 60 178 Q70 166 72 142Z' fill='#6366f1'/>"
+        "<path d='M70 142 Q76 168 90 178 Q92 158 82 138Z' fill='#ef4444'/>"
+    )
+    perch = "<rect x='8' y='154' width='124' height='9' rx='4.5' fill='#8b6b4a'/>"
+    feet = "<path d='M60 144v12M80 144v12' stroke='#f59e0b' stroke-width='4' stroke-linecap='round'/>"
+    body = (
+        "<ellipse cx='70' cy='112' rx='33' ry='35' fill='#22c55e'/>"
+        "<ellipse cx='70' cy='120' rx='19' ry='24' fill='#bef264'/>"
+    )
+    wings = (
+        "<g class='wing wl'><path d='M40 92 Q20 120 40 142 Q48 118 46 96Z' fill='#15803d'/></g>"
+        "<g class='wing wr'><path d='M100 92 Q120 120 100 142 Q92 118 94 96Z' fill='#15803d'/></g>"
+    )
+    head = "<circle cx='70' cy='62' r='31' fill='#22c55e'/>"
+    beak = (
+        "<path d='M60 68 Q70 59 80 68 Q80 78 70 80 Q60 78 60 68Z' fill='#f59e0b'/>"
+        "<path d='M62 72 Q70 76 78 72' stroke='#b45309' stroke-width='1.2' fill='none'/>"
+    )
+    cap = (
+        "<g class='cap'><polygon points='30,28 70,13 110,28 70,43' fill='#3b0764'/>"
+        "<path d='M50 34 V46 Q70 54 90 46 V34' fill='#581c87'/>"
+        "<path d='M104 30 V50' stroke='#fbbf24' stroke-width='2.5'/>"
+        "<circle cx='104' cy='52' r='3.5' fill='#fbbf24'/></g>"
+    )
+
+    def eyes(dx=0, dy=0, r=8):
+        return (
+            f"<circle cx='58' cy='60' r='{r}' fill='#fff'/><circle cx='82' cy='60' r='{r}' fill='#fff'/>"
+            f"<circle cx='{58 + dx}' cy='{60 + dy}' r='4.2' fill='#111'/><circle cx='{82 + dx}' cy='{60 + dy}' r='4.2' fill='#111'/>"
+            f"<circle cx='{59.5 + dx}' cy='{58.5 + dy}' r='1.4' fill='#fff'/><circle cx='{83.5 + dx}' cy='{58.5 + dy}' r='1.4' fill='#fff'/>"
+        )
+
+    extras = ""
+    if mood == "happy":
+        face = (
+            "<path d='M50 62 Q58 51 66 62' stroke='#111' stroke-width='3.5' fill='none' stroke-linecap='round'/>"
+            "<path d='M74 62 Q82 51 90 62' stroke='#111' stroke-width='3.5' fill='none' stroke-linecap='round'/>"
+            "<circle cx='45' cy='74' r='6' fill='#fb7185' opacity='.75'/><circle cx='95' cy='74' r='6' fill='#fb7185' opacity='.75'/>"
+            + beak
+            + "<path d='M60 82 Q70 97 80 82Z' fill='#7f1d1d'/><ellipse cx='70' cy='87' rx='5' ry='3' fill='#fb7185'/>"
+        )
+        extras = (
+            "<text class='star' x='4' y='42' font-size='18'>⭐</text>"
+            "<text class='star s2' x='112' y='38' font-size='16'>✨</text>"
+            "<text class='star s3' x='108' y='96' font-size='14'>🎉</text>"
+        )
+    elif mood == "sad":
+        face = (
+            "<circle cx='58' cy='60' r='9' fill='#fff'/><circle cx='82' cy='60' r='9' fill='#fff'/>"
+            "<circle cx='58' cy='63' r='5.5' fill='#111'/><circle cx='82' cy='63' r='5.5' fill='#111'/>"
+            "<circle cx='56' cy='61' r='2' fill='#fff'/><circle cx='80' cy='61' r='2' fill='#fff'/>"
+            "<path class='tear t1' d='M52 72 q-3 7 0 10 q3 -3 0 -10z' fill='#60a5fa'/>"
+            "<path class='tear t2' d='M88 72 q-3 7 0 10 q3 -3 0 -10z' fill='#60a5fa'/>"
+            + beak
+            + "<path d='M61 91 Q70 83 79 91' stroke='#14532d' stroke-width='3' fill='none' stroke-linecap='round'/>"
+        )
+        extras = (
+            "<g class='cloud'><ellipse cx='112' cy='24' rx='14' ry='8' fill='#9ca3af'/>"
+            "<ellipse cx='102' cy='28' rx='9' ry='6' fill='#9ca3af'/><ellipse cx='122' cy='28' rx='9' ry='6' fill='#9ca3af'/>"
+            "<path class='rain' d='M106 37 l-2 6 M114 37 l-2 6 M122 37 l-2 6' stroke='#60a5fa' stroke-width='2' stroke-linecap='round'/></g>"
+        )
+    elif mood == "thinking":
+        face = (
+            eyes(dx=2, dy=-2) + beak
+            + "<ellipse cx='70' cy='86' rx='3' ry='4' fill='#14532d'/>"
+        )
+        extras = "<text class='qmark' x='108' y='40' font-size='24' font-weight='700' fill='#a78bfa'>?</text>"
+    else:  # idle
+        face = (
+            eyes() + beak
+            + "<path d='M62 84 Q70 90 78 84' stroke='#14532d' stroke-width='3' fill='none' stroke-linecap='round'/>"
+        )
+
+    return (
+        "<svg viewBox='0 0 140 182' width='118' height='153' xmlns='http://www.w3.org/2000/svg'>"
+        + tail + perch + feet + body + wings
+        + "<g class='head'>" + head + face + cap + "</g>"
+        + extras + "</svg>"
+    )
+
+
+def parrot_html(mood, kind, n):
+    texts = BUBBLES[kind]
+    text = texts[n % len(texts)]
+    p = "pa" if n % 2 == 0 else "pb"
+    return (
+        f"<div class='parrot-wrap'><div class='bubble {mood} {p}'>{text}</div>"
+        f"<div class='parrot {mood} {p}'>{parrot_svg(mood)}</div></div>"
+    )
+
+
+# ---------------------------------------------------------------- Sounds (code se banayi hui awaaz)
+@st.cache_data
+def make_wav(kind):
+    SR = 22050
+
+    def tone(f0, f1, dur, vib=0.0, vib_hz=0.0, vol=0.5):
+        n = int(SR * dur)
+        out, phase = [], 0.0
+        for i in range(n):
+            t = i / n
+            f = f0 + (f1 - f0) * t + vib * math.sin(2 * math.pi * vib_hz * i / SR)
+            phase += 2 * math.pi * f / SR
+            env = min(1.0, t * 12) * min(1.0, (1 - t) * 8)
+            s = (math.sin(phase) + 0.3 * math.sin(2 * phase)) / 1.3
+            out.append(s * env * vol)
+        return out
+
+    def gap(d):
+        return [0.0] * int(SR * d)
+
+    if kind == "happy":
+        s = tone(900, 1500, .11) + gap(.04) + tone(1100, 1800, .11) + gap(.04) + tone(1300, 2300, .2, 60, 25)
+    elif kind == "sad":
+        s = tone(700, 520, .35, 15, 6) + gap(.06) + tone(560, 320, .65, 20, 6)
+    else:  # chirp
+        s = tone(1000, 1700, .14, 40, 20)
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, x)) * 32767 * 0.8)) for x in s))
+    return buf.getvalue()
+
+
+st.set_page_config(page_title="Study Buddy Bot", page_icon="📚", layout="centered")
+
+# ---------------------------------------------------------------- State
+st.session_state.setdefault("messages", [])
+st.session_state.setdefault("followups", [])
+st.session_state.setdefault("pending", None)
+st.session_state.setdefault("last_mode", "🧠 Samjhao")
+st.session_state.setdefault("parrot", {"mood": "idle", "kind": "hello", "n": 0})
+st.session_state.setdefault("score", {"correct": 0, "wrong": 0})
+
+# ---------------------------------------------------------------- Groq client
+api_key = os.environ.get("GROQ_API_KEY") or os.environ.get("Streamlit_Chatbot")
+if not api_key:
+    st.error("GROQ_API_KEY nahi mili. .env file check karo (aur usi folder mein honi chahiye).")
+    st.stop()
+
+
+@st.cache_resource
+def get_client(key):
+    return Groq(api_key=key)
+
+
+client = get_client(api_key)
+
+
+def system_prompt(mode, level):
+    base = (
+        "Tum Study Buddy ho, ek dostana tutor jo Pakistani students ki madad karta hai. "
+        "Hamesha Roman Urdu (Urdu Latin harf mein) mein jawab do, jahan zaroorat ho "
+        "English technical terms bracket mein likho. Zubaan saaf aur aasan rakho, "
+        "jawab chhota aur mufeed rakho. Jawab Markdown mein do (bullets aur bold istemal kar sakte ho). "
+        f"Student ka level: {level}. Usi level ke mutabiq gehrai aur misalein rakho. "
+        f"Mode: {MODES[mode]} "
+        "Agar sawal padhai se mutalliq na ho to nermi se wapas study topic par lao. "
+    )
+    if mode == "📝 Quiz":
+        base += (
+            "Jab student kisi MCQ ka jawab de, pehle dhyan se check karo ke jawab sach mein durust hai ya nahi. "
+            "Phir apne jawab ki bilkul pehli cheez sirf [SAHI] (agar durust hai) ya [GHALAT] (agar durust nahi) likho, "
+            "uske baad feedback aur agla sawal do. "
+            "Naya quiz shuru karte waqt ya jab student ne jawab na diya ho to koi marker mat lagao."
+        )
+    else:
+        base += (
+            "Jawab ke bilkul aakhir mein nayi line par is format mein 3 chhote follow-up sawal do: "
+            "FOLLOWUPS: sawal 1 | sawal 2 | sawal 3"
+        )
+    return base
+
+
+# ---------------------------------------------------------------- Helpers
+TAG = "FOLLOWUPS"
+MARK_RE = re.compile(r"^\s*\[(SAHI|GHALAT)\]\s*", re.I)
+
+
+def strip_marker(text):
+    m = MARK_RE.match(text)
+    if m:
+        return m.group(1).upper(), text[m.end():]
+    return None, text
+
+
+def visible(text):
+    """Streaming ke dauran marker aur FOLLOWUPS wali line chhupane ke liye."""
+    t = text.lstrip()
+    if t.startswith("[") and "]" not in t and len(t) < 12:
+        return ""
+    _, t = strip_marker(text)
+    i = t.find(TAG)
+    if i != -1:
+        return t[:i].rstrip("* \n")
+    full = TAG + ":"
+    for k in range(len(full), 0, -1):
+        if t.endswith(full[:k]):
+            return t[:-k].rstrip("* \n")
+    return t
+
+
+def split_followups(text):
+    i = text.find(TAG)
+    if i == -1:
+        return text.strip(), []
+    body = text[:i].rstrip("* \n")
+    rest = text[i + len(TAG):].lstrip(":* ").strip()
+    items = [x.strip(" *-•\n") for x in rest.split("|")]
+    return body, [x for x in items if x][:3]
+
+
+def stream_reply(messages):
+    stream = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        max_tokens=2500,
+        temperature=0.7,
+        stream=True,
+    )
+    for chunk in stream:
+        piece = chunk.choices[0].delta.content
+        if piece:
+            yield piece
+
+
+def set_pending(text):
+    st.session_state.pending = text
+
+
+def test_sound():
+    st.session_state.sound = "happy"
+
+
+def clear_chat():
+    st.session_state.messages = []
+    st.session_state.followups = []
+    st.session_state.pending = None
+    st.session_state.score = {"correct": 0, "wrong": 0}
+    st.session_state.parrot = {"mood": "idle", "kind": "hello", "n": st.session_state.parrot["n"] + 1}
+
+
+def transcript():
+    lines = ["# Study Buddy Notes", f"_{date.today():%d %B %Y}_", ""]
+    for m in st.session_state.messages:
+        who = "Aap" if m["role"] == "user" else "Study Buddy"
+        lines += [f"## {who}", m["content"], ""]
+    return "\n".join(lines)
+
+
+n_questions = sum(1 for m in st.session_state.messages if m["role"] == "user")
+score = st.session_state.score
+graded = score["correct"] + score["wrong"]
+accuracy = round(100 * score["correct"] / graded) if graded else 0
+
+# ---------------------------------------------------------------- Sidebar
+with st.sidebar:
+    st.markdown(
+        "<div class='brand'><div class='logo'>📚</div><b>Study Buddy</b></div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown("<div class='section-label'>Theme & awaaz</div>", unsafe_allow_html=True)
+    dark = st.toggle("🌙 Night mode", key="dark")
+    sound_on = st.toggle("🔊 Parrot ki awaaz", value=True, key="sound_on")
+    st.button("🔔 Awaaz test karo", on_click=test_sound)
+
+    st.markdown("<div class='section-label'>Tumhara level</div>", unsafe_allow_html=True)
+    level = st.selectbox("Level", LEVELS, label_visibility="collapsed")
+
+    st.markdown("<div class='section-label'>Is session mein</div>", unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    c1.markdown(
+        f"<div class='stat'><div class='n'>{n_questions}</div><div class='l'>Sawal</div></div>",
+        unsafe_allow_html=True,
+    )
+    c2.markdown(
+        f"<div class='stat'><div class='n'>{len(st.session_state.messages) - n_questions}</div>"
+        "<div class='l'>Jawab</div></div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<div class='scorecard'><div class='srow'><span>📝 Quiz score</span><b>{accuracy}%</b></div>"
+        f"<div class='bar'><div class='fill' style='width:{accuracy}%'></div></div>"
+        f"<div class='srow small'><span>✅ Sahi: {score['correct']}</span><span>❌ Ghalat: {score['wrong']}</span></div></div>",
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
+    st.download_button(
+        "📥 Notes download karo",
+        data=transcript(),
+        file_name="study_notes.md",
+        mime="text/markdown",
+        disabled=not st.session_state.messages,
+    )
+    st.button("🗑️ Nayi baat shuru karo", on_click=clear_chat)
+
+    tip = TIPS[date.today().toordinal() % len(TIPS)]
+    st.markdown(f"<div class='tip'>💡 <b>Aaj ka tip</b><br>{tip}</div>", unsafe_allow_html=True)
+
+# ---------------------------------------------------------------- Styling (purple + grey, day/night)
+if dark:
+    VARS = (
+        "color-scheme:dark;--bg:#16141b;--sidebar:#1d1a24;--card:#252230;--text:#ece9f3;"
+        "--muted:#a29cb0;--primary:#a78bfa;--primary-soft:rgba(167,139,250,.16);"
+        "--border:rgba(167,139,250,.22);--grey:#2f2c3a;--glow1:rgba(167,139,250,.16);--glow2:rgba(90,86,110,.30);"
+    )
+else:
+    VARS = (
+        "color-scheme:light;--bg:#f4f3f7;--sidebar:#eceaf2;--card:#ffffff;--text:#2b2733;"
+        "--muted:#6b6676;--primary:#7c3aed;--primary-soft:rgba(124,58,237,.10);"
+        "--border:rgba(108,99,130,.28);--grey:#e4e2ea;--glow1:rgba(124,58,237,.14);--glow2:rgba(142,138,163,.22);"
+    )
+
+STATIC_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
+.stApp, .stMarkdown, p, h1, h2, h3, button, textarea, input, label {font-family:'Poppins', system-ui, sans-serif;}
+#MainMenu, footer, .stDeployButton {visibility:hidden;}
+header[data-testid="stHeader"] {background:transparent;}
+.stApp {
+    background:radial-gradient(900px 500px at 88% -8%, var(--glow1), transparent 60%),
+               radial-gradient(700px 450px at -8% 22%, var(--glow2), transparent 55%), var(--bg);
+    background-attachment:fixed;
+}
+.stApp, .stApp p, .stApp li, .stApp label, .stApp span, .stApp h1, .stApp h2, .stApp h3 {color:var(--text);}
+.block-container {max-width:860px; padding-top:2.2rem; padding-bottom:7rem;}
+::-webkit-scrollbar {width:8px;} ::-webkit-scrollbar-thumb {background:var(--border); border-radius:8px;}
+
+section[data-testid="stSidebar"], section[data-testid="stSidebar"] > div {background:var(--sidebar);}
+section[data-testid="stSidebar"] {border-right:1px solid var(--border);}
+
+/* Audio chhupao (sirf awaaz chale) */
+[data-testid="stElementContainer"]:has([data-testid="stAudio"]), [data-testid="stAudio"] {
+    position:fixed; left:-9999px; width:1px; height:1px; opacity:0; pointer-events:none;
+}
+
+/* Hero: purple -> grey */
+.stApp .hero, .stApp .hero * {color:#fff;}
+.hero {
+    position:relative; overflow:hidden;
+    background:linear-gradient(135deg,#4c1d95 0%,#7c3aed 55%,#8e8aa3 120%);
+    border-radius:24px; padding:30px 32px; box-shadow:0 12px 32px rgba(124,58,237,.30); margin-bottom:18px;
+}
+.hero::before {content:''; position:absolute; right:-50px; top:-60px; width:210px; height:210px;
+    border-radius:50%; background:rgba(255,255,255,.12);}
+.hero::after {content:''; position:absolute; right:70px; bottom:-70px; width:140px; height:140px;
+    border-radius:50%; background:rgba(255,255,255,.08);}
+.hero > * {position:relative; z-index:1;}
+.hero h1 {margin:0; font-size:2.1rem; font-weight:700; padding:0;}
+.hero p {margin:8px 0 14px; opacity:.93; font-size:1.02rem;}
+.hero .tag {display:inline-block; background:rgba(255,255,255,.18); border-radius:999px;
+    padding:4px 12px; margin:0 6px 6px 0; font-size:.8rem; font-weight:500;}
+.hero.compact {padding:18px 24px; margin-bottom:12px;}
+.hero.compact h1 {font-size:1.45rem;}
+.hero.compact p {margin:4px 0 0; font-size:.9rem;}
+
+.fcard {border:1px solid var(--border); border-radius:18px; padding:18px 16px 16px;
+    background:var(--card); height:100%; transition:all .2s ease;}
+.fcard:hover {transform:translateY(-3px); border-color:var(--primary); box-shadow:0 10px 24px rgba(124,58,237,.16);}
+.fcard .ic {font-size:1.7rem;}
+.fcard b {display:block; margin:6px 0 2px; font-weight:600;}
+.stApp .fcard span {font-size:.85rem; color:var(--muted);}
+
+.stApp .section-label {font-size:.75rem; letter-spacing:.08em; text-transform:uppercase;
+    color:var(--muted); font-weight:600; margin:18px 0 8px;}
+
+/* Buttons */
+.stButton > button, .stDownloadButton > button {
+    width:100%; border-radius:12px; border:1px solid var(--border); background:var(--card);
+    padding:.55rem .9rem; font-weight:500; transition:all .15s ease; white-space:normal; line-height:1.3;
+}
+.stButton > button:hover, .stDownloadButton > button:hover {
+    border-color:var(--primary); transform:translateY(-1px); box-shadow:0 4px 12px rgba(124,58,237,.2);
+}
+.stApp .stButton > button:hover p, .stApp .stDownloadButton > button:hover p {color:var(--primary);}
+
+/* Pills / select */
+.stApp button[data-testid="stBaseButton-pills"] {background:var(--card); border:1px solid var(--border); border-radius:999px;}
+.stApp button[data-testid="stBaseButton-pillsActive"] {background:var(--primary); border:1px solid var(--primary); border-radius:999px;}
+.stApp button[data-testid="stBaseButton-pillsActive"] p {color:#fff;}
+div[data-baseweb="select"] > div {background:var(--card); border-color:var(--border);}
+div[data-baseweb="popover"] ul {background:var(--card);}
+
+/* Chat */
+@keyframes rise {from{opacity:0; transform:translateY(8px)} to{opacity:1; transform:none}}
+[data-testid="stChatMessage"] {border:1px solid var(--border); border-left:4px solid var(--primary);
+    border-radius:18px; padding:14px 18px; margin-bottom:10px; background:var(--card); animation:rise .35s ease;}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]),
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
+    background:var(--primary-soft); border-left:1px solid var(--primary); border-color:var(--primary);}
+[data-testid="stBottom"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] {background:var(--bg) !important;}
+[data-testid="stChatInput"] {background:var(--card); border:1px solid var(--border); border-radius:16px; transition:all .2s;}
+[data-testid="stChatInput"]:focus-within {border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft);}
+[data-testid="stChatInput"] textarea {color:var(--text); background:transparent;}
+.stApp pre, .stApp code {background:var(--primary-soft);}
+.vbadge {display:inline-block; padding:3px 12px; border-radius:999px; font-size:.75rem; font-weight:600; margin-bottom:8px;}
+.stApp .vbadge.ok {background:rgba(34,197,94,.15); color:#16a34a;}
+.stApp .vbadge.bad {background:rgba(239,68,68,.15); color:#dc2626;}
+
+/* Sidebar bits */
+.brand {display:flex; align-items:center; gap:10px; margin-bottom:6px;}
+.brand .logo {width:40px; height:40px; border-radius:12px; display:grid; place-items:center;
+    background:linear-gradient(135deg,#6d28d9,#8e8aa3); font-size:1.3rem;}
+.brand b {font-size:1.05rem; font-weight:600;}
+.stat {border:1px solid var(--border); border-radius:14px; padding:10px 12px; text-align:center; background:var(--card);}
+.stApp .stat .n {font-size:1.5rem; font-weight:700; color:var(--primary); line-height:1.1;}
+.stApp .stat .l {font-size:.72rem; color:var(--muted);}
+.scorecard {border:1px solid var(--border); border-radius:14px; padding:12px; background:var(--card); margin-top:10px;}
+.scorecard .srow {display:flex; justify-content:space-between; font-size:.85rem;}
+.scorecard .srow.small {font-size:.75rem; margin-top:6px;}
+.scorecard .bar {height:8px; border-radius:8px; background:var(--grey); margin-top:8px; overflow:hidden;}
+.scorecard .fill {height:100%; background:linear-gradient(90deg,#7c3aed,#a78bfa); border-radius:8px; transition:width .5s;}
+.tip {border-left:4px solid var(--primary); border-radius:10px; padding:10px 12px;
+    background:var(--primary-soft); font-size:.85rem; margin-top:8px;}
+
+/* ---------- Parrot ---------- */
+.parrot-wrap {position:fixed; right:24px; bottom:96px; z-index:999; display:flex;
+    flex-direction:column; align-items:flex-end; pointer-events:none;}
+.bubble {background:var(--card); border:1px solid var(--primary); border-radius:14px;
+    padding:6px 12px; font-size:.8rem; max-width:210px; margin-bottom:8px; position:relative;
+    box-shadow:0 6px 18px rgba(0,0,0,.15);}
+.stApp .bubble {color:var(--text);}
+.bubble::after {content:''; position:absolute; right:40px; bottom:-6px; width:10px; height:10px;
+    background:var(--card); border-right:1px solid var(--primary); border-bottom:1px solid var(--primary);
+    transform:rotate(45deg);}
+.bubble.pa {animation:popA 7s forwards;}
+.bubble.pb {animation:popB 7s forwards;}
+.bubble.thinking.pa, .bubble.thinking.pb {animation:none; opacity:1;}
+.parrot {width:118px; animation:bob 3s ease-in-out infinite;}
+.parrot.happy {filter:drop-shadow(0 0 14px rgba(34,197,94,.55));}
+.parrot.sad {filter:drop-shadow(0 0 14px rgba(96,165,250,.55)) saturate(.8);}
+.parrot svg {display:block; overflow:visible;}
+.parrot .head, .parrot .wing, .parrot .tear, .parrot .star, .parrot .rain, .parrot .qmark {transform-box:fill-box;}
+.parrot .head {transform-origin:50% 100%; transition:transform .4s;}
+.parrot .wing {transform-origin:50% 0;}
+.parrot.sad .head {transform:translateY(6px) rotate(-4deg);}
+.parrot.thinking .head {animation:think 1.3s ease-in-out infinite;}
+.parrot.happy .wl {animation:flapL .3s ease-in-out 8;}
+.parrot.happy .wr {animation:flapR .3s ease-in-out 8;}
+.parrot.happy.pa {animation:jumpA .55s ease-in-out 5, bob 3s ease-in-out 2.75s infinite;}
+.parrot.happy.pb {animation:jumpB .55s ease-in-out 5, bob 3s ease-in-out 2.75s infinite;}
+.parrot.sad.pa {animation:swayA 2.4s ease-in-out 3, bob 3.5s ease-in-out 7.2s infinite;}
+.parrot.sad.pb {animation:swayB 2.4s ease-in-out 3, bob 3.5s ease-in-out 7.2s infinite;}
+.parrot .tear {animation:tear 1.5s ease-in infinite;}
+.parrot .t2 {animation-delay:.6s;}
+.parrot .rain {animation:rain 1s linear infinite;}
+.parrot .star {animation:twinkle 1s ease-in-out infinite; transform-origin:center;}
+.parrot .s2 {animation-delay:.3s;} .parrot .s3 {animation-delay:.6s;}
+.parrot .qmark {animation:twinkle 1.2s ease-in-out infinite; transform-origin:center;}
+@keyframes bob {0%,100%{transform:translateY(0)} 50%{transform:translateY(-4px)}}
+@keyframes jumpA {0%,100%{transform:translateY(0) rotate(0)} 30%{transform:translateY(-26px) rotate(-5deg)} 60%{transform:translateY(-8px) rotate(4deg)}}
+@keyframes jumpB {0%,100%{transform:translateY(0) rotate(0)} 30%{transform:translateY(-26px) rotate(-5deg)} 60%{transform:translateY(-8px) rotate(4deg)}}
+@keyframes swayA {0%,100%{transform:rotate(0)} 50%{transform:rotate(-3deg) translateY(3px)}}
+@keyframes swayB {0%,100%{transform:rotate(0)} 50%{transform:rotate(-3deg) translateY(3px)}}
+@keyframes think {0%,100%{transform:rotate(-8deg)} 50%{transform:rotate(8deg)}}
+@keyframes flapL {0%,100%{transform:rotate(0)} 50%{transform:rotate(30deg)}}
+@keyframes flapR {0%,100%{transform:rotate(0)} 50%{transform:rotate(-30deg)}}
+@keyframes tear {0%{transform:translateY(0); opacity:0} 25%{opacity:1} 100%{transform:translateY(16px); opacity:0}}
+@keyframes rain {0%{transform:translateY(-3px); opacity:0} 40%{opacity:1} 100%{transform:translateY(5px); opacity:0}}
+@keyframes twinkle {0%,100%{opacity:.3; transform:scale(.8)} 50%{opacity:1; transform:scale(1.2)}}
+@keyframes popA {0%{opacity:0; transform:translateY(6px) scale(.9)} 8%{opacity:1; transform:none} 85%{opacity:1} 100%{opacity:0}}
+@keyframes popB {0%{opacity:0; transform:translateY(6px) scale(.9)} 8%{opacity:1; transform:none} 85%{opacity:1} 100%{opacity:0}}
+"""
+
+st.markdown(f"<style>:root{{{VARS}}}{STATIC_CSS}</style>", unsafe_allow_html=True)
+
+# ---------------------------------------------------------------- Input first (pinned bottom)
+prompt = st.chat_input("Apna sawal ya topic likho...")
+if st.session_state.pending:
+    prompt = st.session_state.pending
+    st.session_state.pending = None
+
+# ---------------------------------------------------------------- Parrot + sound
+pst = st.session_state.parrot
+parrot_slot = st.empty()
+parrot_slot.markdown(parrot_html(pst["mood"], pst["kind"], pst["n"]), unsafe_allow_html=True)
+
+snd = st.session_state.pop("sound", None)
+if snd and sound_on:
+    try:
+        st.audio(make_wav(snd), format="audio/wav", autoplay=True)
+    except TypeError:
+        pass  # purana Streamlit: autoplay support nahi
+
+# ---------------------------------------------------------------- Header
+if st.session_state.messages or prompt:
+    st.markdown(
+        "<div class='hero compact'><h1>📚 Study Buddy Bot</h1>"
+        "<p>Mushkil topics, aasan Roman Urdu mein</p></div>",
+        unsafe_allow_html=True,
+    )
+else:
+    st.markdown(
+        "<div class='hero'><h1>📚 Study Buddy Bot</h1>"
+        "<p>Assalam o alaikum! Koi bhi topic likho, main usay aasan Roman Urdu aur "
+        "desi misalon se samjha deta hoon.</p>"
+        "<span class='tag'>Roman Urdu</span><span class='tag'>4 modes</span>"
+        "<span class='tag'>Matric se University tak</span></div>",
+        unsafe_allow_html=True,
+    )
+
+# ---------------------------------------------------------------- Mode picker
+st.markdown("<div class='section-label'>Mode chuno</div>", unsafe_allow_html=True)
+options = list(MODES.keys())
+if hasattr(st, "pills"):
+    picked = st.pills(
+        "Mode", options, default=st.session_state.last_mode, label_visibility="collapsed"
+    )
+else:
+    picked = st.radio("Mode", options, horizontal=True, label_visibility="collapsed")
+mode = picked or st.session_state.last_mode
+st.session_state.last_mode = mode
+
+# ---------------------------------------------------------------- Empty state
+if not st.session_state.messages and not prompt:
+    cols = st.columns(3)
+    cards = [
+        ("🧠", "Step by step", "Mushkil concepts asaan tukron mein"),
+        ("🍵", "Desi misalein", "Chai, cricket aur rickshaw se samjho"),
+        ("📝", "Quiz & revision", "Khud ko test karo, parrot ke saath"),
+    ]
+    for col, (ic, t, d) in zip(cols, cards):
+        col.markdown(
+            f"<div class='fcard'><div class='ic'>{ic}</div><b>{t}</b><span>{d}</span></div>",
+            unsafe_allow_html=True,
+        )
+    st.markdown("<div class='section-label'>Try karo</div>", unsafe_allow_html=True)
+    grid = st.columns(2) + st.columns(2)
+    for i, ex in enumerate(EXAMPLES):
+        grid[i].button(ex, key=f"ex{i}", on_click=set_pending, args=(ex,))
+
+# ---------------------------------------------------------------- History
+for m in st.session_state.messages:
+    with st.chat_message(m["role"], avatar=AV_USER if m["role"] == "user" else AV_BOT):
+        v = m.get("verdict")
+        if v == "SAHI":
+            st.markdown("<div class='vbadge ok'>✅ Sahi jawab</div>", unsafe_allow_html=True)
+        elif v == "GHALAT":
+            st.markdown("<div class='vbadge bad'>❌ Ghalat jawab</div>", unsafe_allow_html=True)
+        st.markdown(m["content"])
+
+if st.session_state.followups and not prompt:
+    st.markdown("<div class='section-label'>Aage kya poochna chahoge?</div>", unsafe_allow_html=True)
+    fcols = st.columns(len(st.session_state.followups))
+    for i, (col, f) in enumerate(zip(fcols, st.session_state.followups)):
+        col.button(f, key=f"fu{i}", on_click=set_pending, args=(f,))
+
+# ---------------------------------------------------------------- Handle prompt
+if prompt:
+    st.session_state.followups = []
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user", avatar=AV_USER):
+        st.markdown(prompt)
+
+    parrot_slot.markdown(parrot_html("thinking", "think", pst["n"] + 1), unsafe_allow_html=True)
+
+    api_messages = [{"role": "system", "content": system_prompt(mode, level)}] + [
+        {"role": m["role"], "content": m["content"]} for m in st.session_state.messages
+    ]
+
+    with st.chat_message("assistant", avatar=AV_BOT):
+        placeholder = st.empty()
+        full = ""
+        try:
+            for piece in stream_reply(api_messages):
+                full += piece
+                placeholder.markdown(visible(full) + " ▌")
+            verdict, body = strip_marker(full)
+            clean, followups = split_followups(body)
+            placeholder.markdown(clean)
+            st.session_state.messages.append({"role": "assistant", "content": clean, "verdict": verdict})
+            st.session_state.followups = followups
+
+            if verdict == "SAHI":
+                mood, kind, sound = "happy", "correct", "happy"
+                st.session_state.score["correct"] += 1
+            elif verdict == "GHALAT":
+                mood, kind, sound = "sad", "wrong", "sad"
+                st.session_state.score["wrong"] += 1
+            else:
+                mood, kind, sound = "happy", "answer", "chirp"
+            st.session_state.parrot = {"mood": mood, "kind": kind, "n": pst["n"] + 1}
+            st.session_state.sound = sound
+        except Exception as e:
+            st.error(f"Kuch masla ho gaya: {e}")
+            st.session_state.messages.pop()
+            st.session_state.parrot = {"mood": "sad", "kind": "error", "n": pst["n"] + 1}
+            st.session_state.sound = "sad"
+            parrot_slot.markdown(parrot_html("sad", "error", pst["n"] + 1), unsafe_allow_html=True)
+            st.stop()
+    st.rerun()
