@@ -1,0 +1,43 @@
+import os
+from dotenv import load_dotenv
+from fastapi import FastAPI
+from pydantic import BaseModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+from pipeline.prompts import build_system_prompt
+
+load_dotenv()
+app = FastAPI(title="Study Buddy AI API")
+
+class Turn(BaseModel):
+    role: str          # "user" ya "assistant"
+    content: str
+
+class ChatRequest(BaseModel):
+    message: str
+    history: list[Turn] = []
+    language: str = "roman_urdu"
+    level: str = "Beginner"
+
+class ChatResponse(BaseModel):
+    reply: str
+
+def get_llm():
+    return ChatGoogleGenerativeAI(
+        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        google_api_key=os.getenv("GOOGLE_API_KEY"),
+    )
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(req: ChatRequest):
+    msgs = [SystemMessage(build_system_prompt(req.language, req.level))]
+    for t in req.history:
+        msgs.append(HumanMessage(t.content) if t.role == "user" else AIMessage(t.content))
+    msgs.append(HumanMessage(req.message))
+    out = get_llm().invoke(msgs).content
+    return ChatResponse(reply=out if isinstance(out, str) else str(out))
