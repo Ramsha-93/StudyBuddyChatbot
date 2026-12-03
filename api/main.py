@@ -25,9 +25,23 @@ class ChatResponse(BaseModel):
 
 def get_llm():
     return ChatGoogleGenerativeAI(
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         google_api_key=os.getenv("GOOGLE_API_KEY"),
+         timeout=30,
+        max_retries=2,
     )
+
+def extract_text(content) -> str:
+    """Gemini kabhi string deta hai, kabhi blocks ki list. Dono se text nikalo."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict) and block.get("type") == "text":
+            parts.append(block.get("text", ""))
+    return "".join(parts)
 
 @app.get("/health")
 def health():
@@ -40,4 +54,4 @@ def chat(req: ChatRequest):
         msgs.append(HumanMessage(t.content) if t.role == "user" else AIMessage(t.content))
     msgs.append(HumanMessage(req.message))
     out = get_llm().invoke(msgs).content
-    return ChatResponse(reply=out if isinstance(out, str) else str(out))
+    return ChatResponse(reply=extract_text(out))
