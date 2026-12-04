@@ -40,3 +40,12 @@ def test_prompt_quiz_mode_has_markers():
 
 def test_prompt_does_not_invent_student_name():
     assert "naam" in build_system_prompt()
+
+def test_reteach_prompt_changes_with_round():
+    p1 = build_system_prompt(reteach_round=1).lower()
+    p3 = build_system_prompt(reteach_round=3).lower()
+    assert "teach me again" in p1 and "repeat mat karo" in p1
+    assert p1 != p3 and "diagram" in p3
+
+def test_no_reteach_by_default():
+    assert "teach me again" not in build_system_prompt().lower()
