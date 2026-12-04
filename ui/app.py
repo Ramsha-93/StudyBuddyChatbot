@@ -6,21 +6,28 @@ import struct
 import wave
 from datetime import date
 
+import requests
 import streamlit as st
 from dotenv import load_dotenv
-from groq import Groq
 
 load_dotenv()
 
-MODEL = "openai/gpt-oss-120b"
+API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 
 MODES = {
-    "🧠 Samjhao": "Topic ko bilkul basic se, step by step samjhao.",
-    "🍵 Desi misaal": "Topic ko Pakistani rozmarra zindagi ki misalon (chai, rickshaw, cricket, bazaar, load shedding) se samjhao.",
-    "📝 Quiz": "Is topic par 3 MCQs pucho, aik aik karke. Pehle sirf pehla sawal do, jawab ka intezar karo, phir sahi ya ghalat batao aur agla sawal do.",
-    "⚡ Mukhtasar": "Sirf 5 bullet points mein khulasa do, exam se pehle revision ke liye.",
+    "🧠 Samjhao": "samjhao",
+    "🍵 Desi misaal": "desi",
+    "📝 Quiz": "quiz",
+    "⚡ Mukhtasar": "mukhtasar",
 }
-LEVELS = ["Matric", "Inter (FSc/FA)", "University"]
+LEVELS = ["Beginner", "Intermediate", "Advanced"]
+PERSONALITIES = {
+    "😊 Friendly Teacher": "friendly",
+    "🧐 Strict Teacher": "strict",
+    "😂 Funny Teacher": "funny",
+    "⚡ Short & Simple": "short",
+}
+LANGUAGES = {"Roman Urdu": "roman_urdu", "English": "english"}
 
 EXAMPLES = [
     "Photosynthesis kya hota hai?",
@@ -191,44 +198,21 @@ st.session_state.setdefault("last_mode", "🧠 Samjhao")
 st.session_state.setdefault("parrot", {"mood": "idle", "kind": "hello", "n": 0})
 st.session_state.setdefault("score", {"correct": 0, "wrong": 0})
 
-# ---------------------------------------------------------------- Groq client
-api_key = os.environ.get("GROQ_API_KEY") or os.environ.get("Streamlit_Chatbot")
-if not api_key:
-    st.error("GROQ_API_KEY nahi mili. .env file check karo (aur usi folder mein honi chahiye).")
-    st.stop()
 
-
-@st.cache_resource
-def get_client(key):
-    return Groq(api_key=key)
-
-
-client = get_client(api_key)
-
-
-def system_prompt(mode, level):
-    base = (
-        "Tum Study Buddy ho, ek dostana tutor jo Pakistani students ki madad karta hai. "
-        "Hamesha Roman Urdu (Urdu Latin harf mein) mein jawab do, jahan zaroorat ho "
-        "English technical terms bracket mein likho. Zubaan saaf aur aasan rakho, "
-        "jawab chhota aur mufeed rakho. Jawab Markdown mein do (bullets aur bold istemal kar sakte ho). "
-        f"Student ka level: {level}. Usi level ke mutabiq gehrai aur misalein rakho. "
-        f"Mode: {MODES[mode]} "
-        "Agar sawal padhai se mutalliq na ho to nermi se wapas study topic par lao. "
-    )
-    if mode == "📝 Quiz":
-        base += (
-            "Jab student kisi MCQ ka jawab de, pehle dhyan se check karo ke jawab sach mein durust hai ya nahi. "
-            "Phir apne jawab ki bilkul pehli cheez sirf [SAHI] (agar durust hai) ya [GHALAT] (agar durust nahi) likho, "
-            "uske baad feedback aur agla sawal do. "
-            "Naya quiz shuru karte waqt ya jab student ne jawab na diya ho to koi marker mat lagao."
-        )
-    else:
-        base += (
-            "Jawab ke bilkul aakhir mein nayi line par is format mein 3 chhote follow-up sawal do: "
-            "FOLLOWUPS: sawal 1 | sawal 2 | sawal 3"
-        )
-    return base
+# ---------------------------------------------------------------- API client
+def ask_api(message, history, mode, level, personality, language):
+    """FastAPI backend ko call karta hai. Gemini aur prompt backend mein hain."""
+    payload = {
+        "message": message,
+        "history": history,
+        "language": LANGUAGES[language],
+        "level": level,
+        "mode": MODES[mode],
+        "personality": PERSONALITIES[personality],
+    }
+    r = requests.post(f"{API_URL}/chat", json=payload, timeout=90)
+    r.raise_for_status()
+    return r.json()["reply"]
 
 
 # ---------------------------------------------------------------- Helpers
@@ -243,22 +227,6 @@ def strip_marker(text):
     return None, text
 
 
-def visible(text):
-    """Streaming ke dauran marker aur FOLLOWUPS wali line chhupane ke liye."""
-    t = text.lstrip()
-    if t.startswith("[") and "]" not in t and len(t) < 12:
-        return ""
-    _, t = strip_marker(text)
-    i = t.find(TAG)
-    if i != -1:
-        return t[:i].rstrip("* \n")
-    full = TAG + ":"
-    for k in range(len(full), 0, -1):
-        if t.endswith(full[:k]):
-            return t[:-k].rstrip("* \n")
-    return t
-
-
 def split_followups(text):
     i = text.find(TAG)
     if i == -1:
@@ -267,20 +235,6 @@ def split_followups(text):
     rest = text[i + len(TAG):].lstrip(":* ").strip()
     items = [x.strip(" *-•\n") for x in rest.split("|")]
     return body, [x for x in items if x][:3]
-
-
-def stream_reply(messages):
-    stream = client.chat.completions.create(
-        model=MODEL,
-        messages=messages,
-        max_tokens=2500,
-        temperature=0.7,
-        stream=True,
-    )
-    for chunk in stream:
-        piece = chunk.choices[0].delta.content
-        if piece:
-            yield piece
 
 
 def set_pending(text):
@@ -326,7 +280,13 @@ with st.sidebar:
     st.markdown("<div class='section-label'>Tumhara level</div>", unsafe_allow_html=True)
     level = st.selectbox("Level", LEVELS, label_visibility="collapsed")
 
-    st.markdown("<div class='section-label'>Is session mein</div>", unsafe_allow_html=True)
+    st.markdown("<div class='section-label'>Teacher ka style</div>", unsafe_allow_html=True)
+    personality = st.selectbox("Teacher", list(PERSONALITIES.keys()), label_visibility="collapsed")
+
+    st.markdown("<div class='section-label'>Zubaan</div>", unsafe_allow_html=True)
+    language = st.selectbox("Language", list(LANGUAGES.keys()), label_visibility="collapsed")
+
+    st.markdown("<div class='section-label'>💬 Chat (sab modes)</div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
     c1.markdown(
         f"<div class='stat'><div class='n'>{n_questions}</div><div class='l'>Sawal</div></div>",
@@ -337,12 +297,17 @@ with st.sidebar:
         "<div class='l'>Jawab</div></div>",
         unsafe_allow_html=True,
     )
-    st.markdown(
-        f"<div class='scorecard'><div class='srow'><span>📝 Quiz score</span><b>{accuracy}%</b></div>"
-        f"<div class='bar'><div class='fill' style='width:{accuracy}%'></div></div>"
-        f"<div class='srow small'><span>✅ Sahi: {score['correct']}</span><span>❌ Ghalat: {score['wrong']}</span></div></div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("<div class='section-label'>📝 Quiz score (sirf Quiz mode)</div>", unsafe_allow_html=True)
+    if graded:
+        st.markdown(
+            f"<div class='scorecard'><div class='srow'><span>Accuracy</span><b>{accuracy}%</b></div>"
+            f"<div class='bar'><div class='fill' style='width:{accuracy}%'></div></div>"
+            f"<div class='srow small'><span>✅ Sahi: {score['correct']}</span>"
+            f"<span>❌ Ghalat: {score['wrong']}</span><span>Total: {graded}</span></div></div>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.caption("Abhi koi quiz jawab nahi diya. Upar '📝 Quiz' mode chuno aur MCQ ka jawab do.")
 
     st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
     st.download_button(
@@ -554,7 +519,7 @@ else:
         "<p>Assalam o alaikum! Koi bhi topic likho, main usay aasan Roman Urdu aur "
         "desi misalon se samjha deta hoon.</p>"
         "<span class='tag'>Roman Urdu</span><span class='tag'>4 modes</span>"
-        "<span class='tag'>Matric se University tak</span></div>",
+        "<span class='tag'>Beginner se Advanced tak</span></div>",
         unsafe_allow_html=True,
     )
 
@@ -607,24 +572,25 @@ if st.session_state.followups and not prompt:
 # ---------------------------------------------------------------- Handle prompt
 if prompt:
     st.session_state.followups = []
+    # history = pichli baat-cheet (naya sawal alag `message` ke taur par jata hai)
+    history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in st.session_state.messages
+    ]
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user", avatar=AV_USER):
         st.markdown(prompt)
 
     parrot_slot.markdown(parrot_html("thinking", "think", pst["n"] + 1), unsafe_allow_html=True)
 
-    api_messages = [{"role": "system", "content": system_prompt(mode, level)}] + [
-        {"role": m["role"], "content": m["content"]} for m in st.session_state.messages
-    ]
-
     with st.chat_message("assistant", avatar=AV_BOT):
         placeholder = st.empty()
-        full = ""
         try:
-            for piece in stream_reply(api_messages):
-                full += piece
-                placeholder.markdown(visible(full) + " ▌")
+            with st.spinner("Study Buddy soch raha hai..."):
+                full = ask_api(prompt, history, mode, level, personality, language)
             verdict, body = strip_marker(full)
+            if MODES[mode] != "quiz":
+                verdict = None  # score sirf Quiz mode mein count hoga
             clean, followups = split_followups(body)
             placeholder.markdown(clean)
             st.session_state.messages.append({"role": "assistant", "content": clean, "verdict": verdict})
@@ -641,7 +607,10 @@ if prompt:
             st.session_state.parrot = {"mood": mood, "kind": kind, "n": pst["n"] + 1}
             st.session_state.sound = sound
         except Exception as e:
-            st.error(f"Kuch masla ho gaya: {e}")
+            if isinstance(e, requests.exceptions.ConnectionError):
+                st.error("API se connect nahi ho paya. Kya `uvicorn api.main:app --reload` chal raha hai?")
+            else:
+                st.error(f"Kuch masla ho gaya: {e}")
             st.session_state.messages.pop()
             st.session_state.parrot = {"mood": "sad", "kind": "error", "n": pst["n"] + 1}
             st.session_state.sound = "sad"
