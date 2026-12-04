@@ -53,6 +53,7 @@ BUBBLES = {
     "correct": ["Bilkul sahi! 🎉", "Shabash! Aap genius ho! 🌟", "Wah wah! Sahi jawab! 👏"],
     "wrong": ["Oho! Koi baat nahi, dobara try karo 💪", "Thoda aur ghaur karo, ho jayega 🥺", "Ghalat, magar seekhna isi ko kehte hain 📖"],
     "error": ["Oh no, kuch masla ho gaya 😢"],
+    "reteach": ["Koi baat nahi! Ek naye tareeqe se samjhata hoon 🔄", "Chalo dobara, is baar aasan karke! 💡"],
 }
 
 AV_USER, AV_BOT = "🧑‍🎓", "🎓"
@@ -197,10 +198,11 @@ st.session_state.setdefault("pending", None)
 st.session_state.setdefault("last_mode", "🧠 Samjhao")
 st.session_state.setdefault("parrot", {"mood": "idle", "kind": "hello", "n": 0})
 st.session_state.setdefault("score", {"correct": 0, "wrong": 0})
+st.session_state.setdefault("reteach", 0)
 
 
 # ---------------------------------------------------------------- API client
-def ask_api(message, history, mode, level, personality, language):
+def ask_api(message, history, mode, level, personality, language, reteach_round=0):
     """FastAPI backend ko call karta hai. Gemini aur prompt backend mein hain."""
     payload = {
         "message": message,
@@ -209,6 +211,7 @@ def ask_api(message, history, mode, level, personality, language):
         "level": level,
         "mode": MODES[mode],
         "personality": PERSONALITIES[personality],
+        "reteach_round": reteach_round,
     }
     r = requests.post(f"{API_URL}/chat", json=payload, timeout=90)
     r.raise_for_status()
@@ -237,6 +240,12 @@ def split_followups(text):
     return body, [x for x in items if x][:3]
 
 
+CONFUSED_RE = re.compile(
+    r"(samajh|samjh|smjh|smajh)\s*(nahi|nahin|nhi|nh)\b|don'?t understand|confused", re.I
+)
+RETEACH_TEXT = "Mujhe samajh nahi aya, dobara samjhao."
+
+
 def set_pending(text):
     st.session_state.pending = text
 
@@ -250,6 +259,7 @@ def clear_chat():
     st.session_state.followups = []
     st.session_state.pending = None
     st.session_state.score = {"correct": 0, "wrong": 0}
+    st.session_state.reteach = 0
     st.session_state.parrot = {"mood": "idle", "kind": "hello", "n": st.session_state.parrot["n"] + 1}
 
 
@@ -420,6 +430,7 @@ div[data-baseweb="popover"] ul {background:var(--card);}
 .vbadge {display:inline-block; padding:3px 12px; border-radius:999px; font-size:.75rem; font-weight:600; margin-bottom:8px;}
 .stApp .vbadge.ok {background:rgba(34,197,94,.15); color:#16a34a;}
 .stApp .vbadge.bad {background:rgba(239,68,68,.15); color:#dc2626;}
+.stApp .vbadge.re {background:var(--primary-soft); color:var(--primary);}
 
 /* Sidebar bits */
 .brand {display:flex; align-items:center; gap:10px; margin-bottom:6px;}
@@ -561,7 +572,24 @@ for m in st.session_state.messages:
             st.markdown("<div class='vbadge ok'>✅ Sahi jawab</div>", unsafe_allow_html=True)
         elif v == "GHALAT":
             st.markdown("<div class='vbadge bad'>❌ Ghalat jawab</div>", unsafe_allow_html=True)
+        if m.get("reteach"):
+            st.markdown(
+                f"<div class='vbadge re'>🔄 Teach Me Again #{m['reteach']}</div>",
+                unsafe_allow_html=True,
+            )
         st.markdown(m["content"])
+
+if (
+    st.session_state.messages
+    and st.session_state.messages[-1]["role"] == "assistant"
+    and not prompt
+):
+    st.button(
+        "😕 Samajh nahi aya? Dobara samjhao",
+        key="reteach_btn",
+        on_click=set_pending,
+        args=(RETEACH_TEXT,),
+    )
 
 if st.session_state.followups and not prompt:
     st.markdown("<div class='section-label'>Aage kya poochna chahoge?</div>", unsafe_allow_html=True)
@@ -572,6 +600,12 @@ if st.session_state.followups and not prompt:
 # ---------------------------------------------------------------- Handle prompt
 if prompt:
     st.session_state.followups = []
+    has_answer = any(m["role"] == "assistant" for m in st.session_state.messages)
+    if has_answer and CONFUSED_RE.search(prompt):
+        st.session_state.reteach += 1
+    else:
+        st.session_state.reteach = 0
+    round_no = st.session_state.reteach
     # history = pichli baat-cheet (naya sawal alag `message` ke taur par jata hai)
     history = [
         {"role": m["role"], "content": m["content"]}
@@ -587,13 +621,13 @@ if prompt:
         placeholder = st.empty()
         try:
             with st.spinner("Study Buddy soch raha hai..."):
-                full = ask_api(prompt, history, mode, level, personality, language)
+                full = ask_api(prompt, history, mode, level, personality, language, round_no)
             verdict, body = strip_marker(full)
             if MODES[mode] != "quiz":
                 verdict = None  # score sirf Quiz mode mein count hoga
             clean, followups = split_followups(body)
             placeholder.markdown(clean)
-            st.session_state.messages.append({"role": "assistant", "content": clean, "verdict": verdict})
+            st.session_state.messages.append({"role": "assistant", "content": clean, "verdict": verdict, "reteach": round_no})
             st.session_state.followups = followups
 
             if verdict == "SAHI":
@@ -603,7 +637,7 @@ if prompt:
                 mood, kind, sound = "sad", "wrong", "sad"
                 st.session_state.score["wrong"] += 1
             else:
-                mood, kind, sound = "happy", "answer", "chirp"
+                mood, kind, sound = "happy", ("reteach" if round_no else "answer"), "chirp"
             st.session_state.parrot = {"mood": mood, "kind": kind, "n": pst["n"] + 1}
             st.session_state.sound = sound
         except Exception as e:
