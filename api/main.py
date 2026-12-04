@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
+from pipeline.prompts import build_system_prompt, language_reminder
 
 from pipeline.prompts import build_system_prompt
 
@@ -19,6 +20,8 @@ class ChatRequest(BaseModel):
     history: list[Turn] = []
     language: str = "roman_urdu"
     level: str = "Beginner"
+    mode: str = "samjhao" 
+    personality: str = "friendly"
 
 class ChatResponse(BaseModel):
     reply: str
@@ -49,9 +52,9 @@ def health():
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest):
-    msgs = [SystemMessage(build_system_prompt(req.language, req.level))]
+    msgs = [SystemMessage(build_system_prompt(req.language, req.level, req.mode, personality=req.personality))]
     for t in req.history:
         msgs.append(HumanMessage(t.content) if t.role == "user" else AIMessage(t.content))
-    msgs.append(HumanMessage(req.message))
+    msgs.append(HumanMessage(f"{req.message}\n\n{language_reminder(req.language)}"))
     out = get_llm().invoke(msgs).content
     return ChatResponse(reply=extract_text(out))
