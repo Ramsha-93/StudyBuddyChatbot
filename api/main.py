@@ -1,12 +1,16 @@
 import os
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pipeline.prompts import build_system_prompt, language_reminder
 
 from pipeline.prompts import build_system_prompt
+
+
+from pipeline.quiz import Quiz, build_quiz_prompt, parse_quiz
+
 
 load_dotenv()
 app = FastAPI(title="Study Buddy AI API")
@@ -59,3 +63,27 @@ def chat(req: ChatRequest):
     msgs.append(HumanMessage(f"{req.message}\n\n{language_reminder(req.language)}"))
     out = get_llm().invoke(msgs).content
     return ChatResponse(reply=extract_text(out))
+
+
+
+class QuizRequest(BaseModel):
+    topic: str = Field(min_length=2)
+    level: str = "Beginner"
+    n: int = Field(default=5, ge=1, le=10)
+    language: str = "roman_urdu"
+
+
+@app.post("/quiz/generate", response_model=Quiz)
+def quiz_generate(req: QuizRequest):
+    msgs = [
+        SystemMessage(build_quiz_prompt(req.topic, req.level, req.n, req.language)),
+        HumanMessage(f"Topic: {req.topic}"),
+    ]
+    last_error = None
+    for _ in range(2):  # ek dafa ghalat format aaye to dobara try
+        raw = extract_text(get_llm().invoke(msgs).content)
+        try:
+            return parse_quiz(raw, req.topic)
+        except ValueError as e:
+            last_error = e
+    raise HTTPException(status_code=502, detail=f"Quiz nahi ban saka: {last_error}")
