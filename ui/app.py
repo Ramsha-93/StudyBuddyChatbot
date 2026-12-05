@@ -199,6 +199,9 @@ st.session_state.setdefault("last_mode", "🧠 Samjhao")
 st.session_state.setdefault("parrot", {"mood": "idle", "kind": "hello", "n": 0})
 st.session_state.setdefault("score", {"correct": 0, "wrong": 0})
 st.session_state.setdefault("reteach", 0)
+st.session_state.setdefault("quiz", None)
+st.session_state.setdefault("quiz_result", None)
+st.session_state.setdefault("quiz_id", 0)
 
 
 # ---------------------------------------------------------------- API client
@@ -240,6 +243,75 @@ def split_followups(text):
     return body, [x for x in items if x][:3]
 
 
+def ask_quiz(topic, level, language, n=5):
+    """Backend se MCQs mangta hai: {"topic", "questions": [...]}"""
+    payload = {"topic": topic, "level": level, "language": LANGUAGES[language], "n": n}
+    r = requests.post(f"{API_URL}/quiz/generate", json=payload, timeout=120)
+    r.raise_for_status()
+    return r.json()
+
+
+def submit_quiz():
+    quiz = st.session_state.quiz
+    chosen, correct = [], 0
+    for i, q in enumerate(quiz["questions"]):
+        pick = st.session_state.get(f"qz{quiz['id']}_{i}")
+        idx = q["options"].index(pick) if pick in q["options"] else None
+        chosen.append(idx)
+        if idx == q["answer_index"]:
+            correct += 1
+    total = len(quiz["questions"])
+    st.session_state.quiz_result = {"chosen": chosen, "correct": correct, "total": total}
+    st.session_state.score["correct"] += correct
+    st.session_state.score["wrong"] += total - correct
+    good = correct / total >= 0.6
+    st.session_state.parrot = {
+        "mood": "happy" if good else "sad",
+        "kind": "correct" if good else "wrong",
+        "n": st.session_state.parrot["n"] + 1,
+    }
+    st.session_state.sound = "happy" if good else "sad"
+
+
+def reset_quiz():
+    st.session_state.quiz = None
+    st.session_state.quiz_result = None
+
+
+def render_quiz():
+    quiz = st.session_state.quiz
+    res = st.session_state.quiz_result
+    st.markdown(f"<div class='section-label'>📝 Quiz: {quiz['topic']}</div>", unsafe_allow_html=True)
+    for i, q in enumerate(quiz["questions"]):
+        with st.container(border=True):
+            st.markdown(f"**Sawal {i + 1}.** {q['question']}")
+            if res is None:
+                st.radio(
+                    "Jawab chuno", q["options"], index=None,
+                    key=f"qz{quiz['id']}_{i}", label_visibility="collapsed",
+                )
+            else:
+                chosen = res["chosen"][i]
+                for j, opt in enumerate(q["options"]):
+                    mark = "✅" if j == q["answer_index"] else ("❌" if j == chosen else "▫️")
+                    st.markdown(f"{mark} {opt}")
+                if chosen is None:
+                    st.caption("Is sawal ka jawab nahi diya gaya.")
+                if q.get("explanation"):
+                    st.info(q["explanation"])
+    if res is None:
+        st.button("✅ Jawab submit karo", key="qz_submit", on_click=submit_quiz)
+    else:
+        pct = round(100 * res["correct"] / res["total"])
+        st.markdown(
+            f"<div class='scorecard'><div class='srow'><span>Is quiz ka score</span>"
+            f"<b>{res['correct']}/{res['total']} ({pct}%)</b></div>"
+            f"<div class='bar'><div class='fill' style='width:{pct}%'></div></div></div>",
+            unsafe_allow_html=True,
+        )
+        st.button("🔄 Naya quiz", key="qz_new", on_click=reset_quiz)
+
+
 CONFUSED_RE = re.compile(
     r"(samajh|samjh|smjh|smajh)\s*(nahi|nahin|nhi|nh)\b|don'?t understand|confused", re.I
 )
@@ -260,6 +332,8 @@ def clear_chat():
     st.session_state.pending = None
     st.session_state.score = {"correct": 0, "wrong": 0}
     st.session_state.reteach = 0
+    st.session_state.quiz = None
+    st.session_state.quiz_result = None
     st.session_state.parrot = {"mood": "idle", "kind": "hello", "n": st.session_state.parrot["n"] + 1}
 
 
@@ -545,9 +619,28 @@ else:
     picked = st.radio("Mode", options, horizontal=True, label_visibility="collapsed")
 mode = picked or st.session_state.last_mode
 st.session_state.last_mode = mode
+is_quiz = MODES[mode] == "quiz"
+
+# Quiz mode: chat input ka text topic ban jata hai
+if is_quiz and prompt:
+    quiz_topic, prompt = prompt, None
+    parrot_slot.markdown(parrot_html("thinking", "think", pst["n"] + 1), unsafe_allow_html=True)
+    try:
+        with st.spinner("Quiz ban raha hai..."):
+            new_quiz = ask_quiz(quiz_topic, level, language)
+    except requests.exceptions.ConnectionError:
+        st.error("API se connect nahi ho paya. Kya `uvicorn api.main:app --reload` chal raha hai?")
+    except Exception as e:
+        st.error(f"Quiz nahi ban saka: {e}")
+    else:
+        st.session_state.quiz_id += 1
+        new_quiz["id"] = st.session_state.quiz_id
+        st.session_state.quiz = new_quiz
+        st.session_state.quiz_result = None
+        st.rerun()
 
 # ---------------------------------------------------------------- Empty state
-if not st.session_state.messages and not prompt:
+if not is_quiz and not st.session_state.messages and not prompt:
     cols = st.columns(3)
     cards = [
         ("🧠", "Step by step", "Mushkil concepts asaan tukron mein"),
@@ -565,7 +658,7 @@ if not st.session_state.messages and not prompt:
         grid[i].button(ex, key=f"ex{i}", on_click=set_pending, args=(ex,))
 
 # ---------------------------------------------------------------- History
-for m in st.session_state.messages:
+for m in ([] if is_quiz else st.session_state.messages):
     with st.chat_message(m["role"], avatar=AV_USER if m["role"] == "user" else AV_BOT):
         v = m.get("verdict")
         if v == "SAHI":
@@ -583,6 +676,7 @@ if (
     st.session_state.messages
     and st.session_state.messages[-1]["role"] == "assistant"
     and not prompt
+    and not is_quiz
 ):
     st.button(
         "😕 Samajh nahi aya? Dobara samjhao",
@@ -591,11 +685,19 @@ if (
         args=(RETEACH_TEXT,),
     )
 
-if st.session_state.followups and not prompt:
+if st.session_state.followups and not prompt and not is_quiz:
     st.markdown("<div class='section-label'>Aage kya poochna chahoge?</div>", unsafe_allow_html=True)
     fcols = st.columns(len(st.session_state.followups))
     for i, (col, f) in enumerate(zip(fcols, st.session_state.followups)):
         col.button(f, key=f"fu{i}", on_click=set_pending, args=(f,))
+
+# ---------------------------------------------------------------- Quiz panel
+if is_quiz:
+    if st.session_state.quiz:
+        render_quiz()
+    else:
+        st.info("📝 Quiz mode: neeche apna topic likho (jaise 'Python loops' ya 'Photosynthesis'), "
+                "5 MCQs ka quiz ban jayega.")
 
 # ---------------------------------------------------------------- Handle prompt
 if prompt:
