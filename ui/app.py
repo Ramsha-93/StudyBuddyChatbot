@@ -3,6 +3,7 @@ import math
 import os
 import re
 import struct
+import uuid
 import wave
 from datetime import date
 
@@ -202,10 +203,14 @@ st.session_state.setdefault("reteach", 0)
 st.session_state.setdefault("quiz", None)
 st.session_state.setdefault("quiz_result", None)
 st.session_state.setdefault("quiz_id", 0)
+st.session_state.setdefault("session_id", uuid.uuid4().hex)
+st.session_state.setdefault("loaded_for", None)
+st.session_state.setdefault("user", st.query_params.get("user", ""))
 
 
 # ---------------------------------------------------------------- API client
-def ask_api(message, history, mode, level, personality, language, reteach_round=0):
+def ask_api(message, history, mode, level, personality, language, reteach_round=0,
+            user=None, session_id=None):
     """FastAPI backend ko call karta hai. Gemini aur prompt backend mein hain."""
     payload = {
         "message": message,
@@ -215,6 +220,8 @@ def ask_api(message, history, mode, level, personality, language, reteach_round=
         "mode": MODES[mode],
         "personality": PERSONALITIES[personality],
         "reteach_round": reteach_round,
+        "user": user,
+        "session_id": session_id,
     }
     r = requests.post(f"{API_URL}/chat", json=payload, timeout=90)
     r.raise_for_status()
@@ -243,6 +250,30 @@ def split_followups(text):
     return body, [x for x in items if x][:3]
 
 
+def current_user():
+    return (st.session_state.get("user") or "").strip() or None
+
+
+@st.cache_data(ttl=15)
+def fetch_quiz_history(user):
+    try:
+        r = requests.get(f"{API_URL}/quiz/history", params={"user": user, "limit": 8}, timeout=10)
+        r.raise_for_status()
+        return r.json()["results"]
+    except Exception:
+        return []
+
+
+def load_saved_chat(user):
+    """Naam likha ho to MongoDB se pichli chat wapas lao."""
+    try:
+        r = requests.get(f"{API_URL}/chat/history", params={"user": user}, timeout=10)
+        r.raise_for_status()
+        return r.json()["messages"]
+    except Exception:
+        return []
+
+
 def ask_quiz(topic, level, language, n=5):
     """Backend se MCQs mangta hai: {"topic", "questions": [...]}"""
     payload = {"topic": topic, "level": level, "language": LANGUAGES[language], "n": n}
@@ -264,6 +295,25 @@ def submit_quiz():
     st.session_state.quiz_result = {"chosen": chosen, "correct": correct, "total": total}
     st.session_state.score["correct"] += correct
     st.session_state.score["wrong"] += total - correct
+    saved = False
+    user = current_user()
+    if user:
+        try:
+            details = [
+                {"question": q["question"], "chosen": chosen[i], "answer_index": q["answer_index"]}
+                for i, q in enumerate(quiz["questions"])
+            ]
+            r = requests.post(
+                f"{API_URL}/quiz/result",
+                json={"user": user, "topic": quiz["topic"], "level": quiz.get("level", "Beginner"),
+                      "correct": correct, "total": total, "details": details},
+                timeout=10,
+            )
+            saved = bool(r.ok and r.json().get("saved"))
+            fetch_quiz_history.clear()
+        except Exception:
+            saved = False
+    st.session_state.quiz_result["saved"] = saved
     good = correct / total >= 0.6
     st.session_state.parrot = {
         "mood": "happy" if good else "sad",
@@ -309,6 +359,10 @@ def render_quiz():
             f"<div class='bar'><div class='fill' style='width:{pct}%'></div></div></div>",
             unsafe_allow_html=True,
         )
+        if res.get("saved"):
+            st.caption("💾 Ye result save ho gaya.")
+        else:
+            st.caption("ℹ️ Result save karne ke liye sidebar mein apna naam likho.")
         st.button("🔄 Naya quiz", key="qz_new", on_click=reset_quiz)
 
 
@@ -332,6 +386,8 @@ def clear_chat():
     st.session_state.pending = None
     st.session_state.score = {"correct": 0, "wrong": 0}
     st.session_state.reteach = 0
+    st.session_state.session_id = uuid.uuid4().hex
+    st.session_state.loaded_for = current_user()
     st.session_state.quiz = None
     st.session_state.quiz_result = None
     st.session_state.parrot = {"mood": "idle", "kind": "hello", "n": st.session_state.parrot["n"] + 1}
@@ -344,6 +400,11 @@ def transcript():
         lines += [f"## {who}", m["content"], ""]
     return "\n".join(lines)
 
+
+_user = current_user()
+if _user and st.session_state.loaded_for != _user and not st.session_state.messages:
+    st.session_state.messages = load_saved_chat(_user)
+st.session_state.loaded_for = _user
 
 n_questions = sum(1 for m in st.session_state.messages if m["role"] == "user")
 score = st.session_state.score
@@ -360,6 +421,12 @@ with st.sidebar:
     dark = st.toggle("🌙 Night mode", key="dark")
     sound_on = st.toggle("🔊 Parrot ki awaaz", value=True, key="sound_on")
     st.button("🔔 Awaaz test karo", on_click=test_sound)
+
+    st.markdown("<div class='section-label'>👤 Tumhara naam</div>", unsafe_allow_html=True)
+    st.text_input("Naam", key="user", placeholder="jaise ayesha", label_visibility="collapsed")
+    st.caption("Naam likho to chat aur quiz results save honge.")
+    if current_user():
+        st.query_params["user"] = current_user()
 
     st.markdown("<div class='section-label'>Tumhara level</div>", unsafe_allow_html=True)
     level = st.selectbox("Level", LEVELS, label_visibility="collapsed")
@@ -392,6 +459,15 @@ with st.sidebar:
         )
     else:
         st.caption("Abhi koi quiz jawab nahi diya. Upar '📝 Quiz' mode chuno aur MCQ ka jawab do.")
+
+    if current_user():
+        with st.expander("📈 Pichle quiz results"):
+            rows = fetch_quiz_history(current_user())
+            if rows:
+                for row in rows:
+                    st.caption(f"{row['topic']}: {row['correct']}/{row['total']} ({row['percent']}%)")
+            else:
+                st.caption("Abhi koi saved quiz nahi.")
 
     st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
     st.download_button(
@@ -635,6 +711,7 @@ if is_quiz and prompt:
     else:
         st.session_state.quiz_id += 1
         new_quiz["id"] = st.session_state.quiz_id
+        new_quiz["level"] = level
         st.session_state.quiz = new_quiz
         st.session_state.quiz_result = None
         st.rerun()
@@ -723,7 +800,8 @@ if prompt:
         placeholder = st.empty()
         try:
             with st.spinner("Study Buddy soch raha hai..."):
-                full = ask_api(prompt, history, mode, level, personality, language, round_no)
+                full = ask_api(prompt, history, mode, level, personality, language, round_no,
+                               current_user(), st.session_state.session_id)
             verdict, body = strip_marker(full)
             if MODES[mode] != "quiz":
                 verdict = None  # score sirf Quiz mode mein count hoga

@@ -9,3 +9,4 @@ langchain-google-genai
 langsmith
 pytest
 httpx
+pymongo[srv]

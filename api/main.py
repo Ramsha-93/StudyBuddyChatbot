@@ -1,43 +1,64 @@
 import os
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
+from pydantic import BaseModel, Field
+
+import pipeline.db as dbmod
 from pipeline.prompts import build_system_prompt, language_reminder
-
-from pipeline.prompts import build_system_prompt
-
-
 from pipeline.quiz import Quiz, build_quiz_prompt, parse_quiz
-
 
 load_dotenv()
 app = FastAPI(title="Study Buddy AI API")
 
+
 class Turn(BaseModel):
-    role: str          # "user" ya "assistant"
+    role: str  # "user" ya "assistant"
     content: str
 
+
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1)
     history: list[Turn] = []
     language: str = "roman_urdu"
     level: str = "Beginner"
-    mode: str = "samjhao" 
+    mode: str = "samjhao"
     personality: str = "friendly"
     reteach_round: int = Field(default=0, ge=0, le=10)
+    user: str | None = None  # naam likha ho to chat MongoDB mein save hoti hai
+    session_id: str | None = None
+
 
 class ChatResponse(BaseModel):
     reply: str
+
+
+class QuizRequest(BaseModel):
+    topic: str = Field(min_length=2)
+    level: str = "Beginner"
+    n: int = Field(default=5, ge=1, le=10)
+    language: str = "roman_urdu"
+
+
+class QuizResultIn(BaseModel):
+    user: str = Field(min_length=1)
+    topic: str = Field(min_length=1)
+    level: str = "Beginner"
+    correct: int = Field(ge=0)
+    total: int = Field(ge=1)
+    details: list[dict] = []
+
 
 def get_llm():
     return ChatGoogleGenerativeAI(
         model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         google_api_key=os.getenv("GOOGLE_API_KEY"),
-         timeout=30,
+        timeout=30,
         max_retries=2,
     )
+
 
 def extract_text(content) -> str:
     """Gemini kabhi string deta hai, kabhi blocks ki list. Dono se text nikalo."""
@@ -51,26 +72,41 @@ def extract_text(content) -> str:
             parts.append(block.get("text", ""))
     return "".join(parts)
 
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
+
+@app.get("/db/health")
+def db_health():
+    return {"connected": dbmod.get_db() is not None}
+
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest):
-    msgs = [SystemMessage(build_system_prompt(req.language, req.level, req.mode, personality=req.personality, reteach_round=req.reteach_round))]
+    msgs = [
+        SystemMessage(
+            build_system_prompt(
+                req.language, req.level, req.mode,
+                personality=req.personality, reteach_round=req.reteach_round,
+            )
+        )
+    ]
     for t in req.history:
+        if not t.content.strip():
+            continue  # khali turns Gemini ko ghalat lagte hain
         msgs.append(HumanMessage(t.content) if t.role == "user" else AIMessage(t.content))
     msgs.append(HumanMessage(f"{req.message}\n\n{language_reminder(req.language)}"))
-    out = get_llm().invoke(msgs).content
-    return ChatResponse(reply=extract_text(out))
+    reply = extract_text(get_llm().invoke(msgs).content)
+    if req.user:
+        dbmod.save_chat_turn(req.user, req.session_id, req.message, reply, req.mode)
+    return ChatResponse(reply=reply)
 
 
-
-class QuizRequest(BaseModel):
-    topic: str = Field(min_length=2)
-    level: str = "Beginner"
-    n: int = Field(default=5, ge=1, le=10)
-    language: str = "roman_urdu"
+@app.get("/chat/history")
+def chat_history(user: str):
+    return {"user": dbmod.normalize_user(user), "messages": dbmod.get_last_session_messages(user)}
 
 
 @app.post("/quiz/generate", response_model=Quiz)
@@ -87,3 +123,18 @@ def quiz_generate(req: QuizRequest):
         except ValueError as e:
             last_error = e
     raise HTTPException(status_code=502, detail=f"Quiz nahi ban saka: {last_error}")
+
+
+@app.post("/quiz/result")
+def quiz_result(body: QuizResultIn):
+    if body.correct > body.total:
+        raise HTTPException(status_code=422, detail="correct, total se zyada nahi ho sakta")
+    saved = dbmod.save_quiz_result(
+        body.user, body.topic, body.level, body.correct, body.total, body.details
+    )
+    return {"saved": saved}
+
+
+@app.get("/quiz/history")
+def quiz_history(user: str, limit: int = 20):
+    return {"user": dbmod.normalize_user(user), "results": dbmod.get_quiz_history(user, limit)}
