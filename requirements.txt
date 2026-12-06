@@ -10,3 +10,5 @@ langsmith
 pytest
 httpx
 pymongo[srv]
+edge-tts
+google-genai
