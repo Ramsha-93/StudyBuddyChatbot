@@ -1,3 +1,5 @@
+import base64
+import binascii
 import os
 
 from dotenv import load_dotenv
@@ -7,6 +9,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 import pipeline.db as dbmod
+import pipeline.voice as voicemod
 from pipeline.prompts import VISION_RULES, build_system_prompt, language_reminder
 from pipeline.quiz import Quiz, build_quiz_prompt, parse_quiz
 
@@ -48,6 +51,16 @@ class ImageChatRequest(BaseModel):
     personality: str = "friendly"
     user: str | None = None
     session_id: str | None = None
+
+
+class TranscribeRequest(BaseModel):
+    audio_base64: str = Field(min_length=4)
+    mime_type: str = "audio/wav"
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1)
+    language: str = "roman_urdu"
 
 
 class QuizRequest(BaseModel):
@@ -172,3 +185,34 @@ def quiz_result(body: QuizResultIn):
 @app.get("/quiz/history")
 def quiz_history(user: str, limit: int = 20):
     return {"user": dbmod.normalize_user(user), "results": dbmod.get_quiz_history(user, limit)}
+
+
+@app.post("/voice/transcribe")
+def voice_transcribe(req: TranscribeRequest):
+    if len(req.audio_base64) > 10_000_000:
+        raise HTTPException(status_code=413, detail="Recording bohat lambi hai")
+    try:
+        audio = base64.b64decode(req.audio_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=422, detail="Audio ka format theek nahi")
+    try:
+        text = voicemod.transcribe_audio(audio, req.mime_type)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Awaaz samajh nahi aayi: {e}")
+    if not text:
+        raise HTTPException(status_code=422, detail="Awaaz saaf nahi thi, dobara bolo")
+    return {"text": text}
+
+
+@app.post("/voice/speak")
+async def voice_speak(req: SpeakRequest):
+    text = voicemod.clean_for_speech(req.text)
+    if not text:
+        raise HTTPException(status_code=422, detail="Bolne ke liye text nahi bacha")
+    try:
+        audio = await voicemod.synthesize(text, voicemod.pick_voice(req.language))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Awaaz nahi ban saki: {e}")
+    if not audio:
+        raise HTTPException(status_code=502, detail="Awaaz khali aayi")
+    return {"audio_base64": base64.b64encode(audio).decode("ascii"), "mime_type": "audio/mpeg"}
