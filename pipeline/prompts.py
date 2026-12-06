@@ -42,6 +42,15 @@ RETEACH_LAST = (
 )
 
 
+VISION_RULES = (
+    "Student ne ek image bheji hai (screenshot, code, diagram ya padhai ka sawal). "
+    "Pehle ek line mein batao ke image mein kya hai. Phir usay step by step samjhao ya hal karo. "
+    "Agar code hai to line by line samjhao aur ghalti ho to batao. "
+    "Agar diagram hai to uske hisse aur un ka matlab batao. "
+    "Agar image saaf nahi ya padhai se mutalliq nahi to nermi se batao aur dobara bhejne ko kaho. "
+)
+
+
 def reteach_instruction(round_no: int) -> str:
     """Teach Me Again: har koshish par alag tareeqa."""
     if round_no <= 0:
