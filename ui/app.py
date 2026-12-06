@@ -1,4 +1,5 @@
 import io
+import base64
 import math
 import os
 import re
@@ -205,6 +206,7 @@ st.session_state.setdefault("quiz_result", None)
 st.session_state.setdefault("quiz_id", 0)
 st.session_state.setdefault("session_id", uuid.uuid4().hex)
 st.session_state.setdefault("loaded_for", None)
+st.session_state.setdefault("img_n", 0)
 st.session_state.setdefault("user", st.query_params.get("user", ""))
 
 
@@ -272,6 +274,25 @@ def load_saved_chat(user):
         return r.json()["messages"]
     except Exception:
         return []
+
+
+IMAGE_DEFAULT_TEXT = "Is image mein kya hai? Mujhe samjhao."
+
+
+def ask_image(message, image_bytes, mime, level, personality, language, user=None, session_id=None):
+    payload = {
+        "message": message,
+        "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+        "mime_type": mime or "image/png",
+        "language": LANGUAGES[language],
+        "level": level,
+        "personality": PERSONALITIES[personality],
+        "user": user,
+        "session_id": session_id,
+    }
+    r = requests.post(f"{API_URL}/chat/image", json=payload, timeout=120)
+    r.raise_for_status()
+    return r.json()["reply"]
 
 
 def ask_quiz(topic, level, language, n=5):
@@ -716,6 +737,21 @@ if is_quiz and prompt:
         st.session_state.quiz_result = None
         st.rerun()
 
+# ---------------------------------------------------------------- Screenshot upload
+attached = None
+if not is_quiz:
+    with st.expander("📷 Screenshot ya photo se poocho"):
+        attached = st.file_uploader(
+            "Code, diagram ya sawal ki image",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"img_{st.session_state.img_n}",
+            label_visibility="collapsed",
+        )
+        if attached is not None:
+            st.image(attached, width=260)
+            st.button("🔍 Is image ko samjhao", key="img_go", on_click=set_pending, args=(IMAGE_DEFAULT_TEXT,))
+            st.caption("Ya neeche apna sawal likho, image us ke saath chali jayegi.")
+
 # ---------------------------------------------------------------- Empty state
 if not is_quiz and not st.session_state.messages and not prompt:
     cols = st.columns(3)
@@ -747,6 +783,8 @@ for m in ([] if is_quiz else st.session_state.messages):
                 f"<div class='vbadge re'>🔄 Teach Me Again #{m['reteach']}</div>",
                 unsafe_allow_html=True,
             )
+        if m.get("image"):
+            st.image(m["image"], width=260)
         st.markdown(m["content"])
 
 if (
@@ -790,8 +828,15 @@ if prompt:
         {"role": m["role"], "content": m["content"]}
         for m in st.session_state.messages
     ]
-    st.session_state.messages.append({"role": "user", "content": prompt})
+    img_bytes = attached.getvalue() if attached is not None else None
+    img_mime = attached.type if attached is not None else None
+    user_msg = {"role": "user", "content": prompt}
+    if img_bytes:
+        user_msg["image"] = img_bytes
+    st.session_state.messages.append(user_msg)
     with st.chat_message("user", avatar=AV_USER):
+        if img_bytes:
+            st.image(img_bytes, width=260)
         st.markdown(prompt)
 
     parrot_slot.markdown(parrot_html("thinking", "think", pst["n"] + 1), unsafe_allow_html=True)
@@ -800,8 +845,13 @@ if prompt:
         placeholder = st.empty()
         try:
             with st.spinner("Study Buddy soch raha hai..."):
-                full = ask_api(prompt, history, mode, level, personality, language, round_no,
-                               current_user(), st.session_state.session_id)
+                if img_bytes:
+                    full = ask_image(prompt, img_bytes, img_mime, level, personality, language,
+                                     current_user(), st.session_state.session_id)
+                    st.session_state.img_n += 1  # uploader khali ho jaye
+                else:
+                    full = ask_api(prompt, history, mode, level, personality, language, round_no,
+                                   current_user(), st.session_state.session_id)
             verdict, body = strip_marker(full)
             if MODES[mode] != "quiz":
                 verdict = None  # score sirf Quiz mode mein count hoga
