@@ -207,6 +207,7 @@ st.session_state.setdefault("quiz_id", 0)
 st.session_state.setdefault("session_id", uuid.uuid4().hex)
 st.session_state.setdefault("loaded_for", None)
 st.session_state.setdefault("img_n", 0)
+st.session_state.setdefault("mic_n", 0)
 st.session_state.setdefault("user", st.query_params.get("user", ""))
 
 
@@ -274,6 +275,26 @@ def load_saved_chat(user):
         return r.json()["messages"]
     except Exception:
         return []
+
+
+def transcribe(audio_bytes, mime):
+    r = requests.post(
+        f"{API_URL}/voice/transcribe",
+        json={"audio_base64": base64.b64encode(audio_bytes).decode("ascii"), "mime_type": mime},
+        timeout=60,
+    )
+    r.raise_for_status()
+    return r.json()["text"]
+
+
+def speak(text, language):
+    r = requests.post(
+        f"{API_URL}/voice/speak",
+        json={"text": text, "language": LANGUAGES[language]},
+        timeout=60,
+    )
+    r.raise_for_status()
+    return base64.b64decode(r.json()["audio_base64"])
 
 
 IMAGE_DEFAULT_TEXT = "Is image mein kya hai? Mujhe samjhao."
@@ -442,6 +463,7 @@ with st.sidebar:
     dark = st.toggle("🌙 Night mode", key="dark")
     sound_on = st.toggle("🔊 Parrot ki awaaz", value=True, key="sound_on")
     st.button("🔔 Awaaz test karo", on_click=test_sound)
+    voice_reply = st.toggle("🔈 Jawab awaaz mein sunao", value=False, key="voice_reply")
 
     st.markdown("<div class='section-label'>👤 Tumhara naam</div>", unsafe_allow_html=True)
     st.text_input("Naam", key="user", placeholder="jaise ayesha", label_visibility="collapsed")
@@ -537,6 +559,12 @@ section[data-testid="stSidebar"] {border-right:1px solid var(--border);}
 /* Audio chhupao (sirf awaaz chale) */
 [data-testid="stElementContainer"]:has([data-testid="stAudio"]), [data-testid="stAudio"] {
     position:fixed; left:-9999px; width:1px; height:1px; opacity:0; pointer-events:none;
+}
+
+/* Tutor ki awaaz (chat message ke andar) nazar aaye */
+[data-testid="stChatMessage"] [data-testid="stElementContainer"]:has([data-testid="stAudio"]),
+[data-testid="stChatMessage"] [data-testid="stAudio"] {
+    position:static; left:auto; width:100%; height:auto; opacity:1; pointer-events:auto;
 }
 
 /* Hero: purple -> grey */
@@ -752,6 +780,24 @@ if not is_quiz:
             st.button("🔍 Is image ko samjhao", key="img_go", on_click=set_pending, args=(IMAGE_DEFAULT_TEXT,))
             st.caption("Ya neeche apna sawal likho, image us ke saath chali jayegi.")
 
+# ---------------------------------------------------------------- Voice input
+if not is_quiz:
+    with st.expander("🎤 Bol kar poocho"):
+        mic = st.audio_input("Mic dabao aur apna sawal bolo", key=f"mic_{st.session_state.mic_n}")
+        if mic is not None and st.button("🗣️ Ye sawal bhejo", key="mic_go"):
+            heard = None
+            try:
+                with st.spinner("Awaaz sun raha hoon..."):
+                    heard = transcribe(mic.getvalue(), mic.type or "audio/wav")
+            except requests.exceptions.ConnectionError:
+                st.error("API se connect nahi ho paya.")
+            except Exception as e:
+                st.error(f"Awaaz samajh nahi aayi, dobara bolo. ({e})")
+            if heard:
+                st.session_state.mic_n += 1
+                st.session_state.pending = heard
+                st.rerun()
+
 # ---------------------------------------------------------------- Empty state
 if not is_quiz and not st.session_state.messages and not prompt:
     cols = st.columns(3)
@@ -786,6 +832,8 @@ for m in ([] if is_quiz else st.session_state.messages):
         if m.get("image"):
             st.image(m["image"], width=260)
         st.markdown(m["content"])
+        if m.get("audio"):
+            st.audio(m["audio"], format="audio/mp3", autoplay=bool(m.pop("autoplay", False)))
 
 if (
     st.session_state.messages
@@ -857,7 +905,17 @@ if prompt:
                 verdict = None  # score sirf Quiz mode mein count hoga
             clean, followups = split_followups(body)
             placeholder.markdown(clean)
-            st.session_state.messages.append({"role": "assistant", "content": clean, "verdict": verdict, "reteach": round_no})
+            audio = None
+            if voice_reply:
+                try:
+                    with st.spinner("Awaaz bana raha hoon..."):
+                        audio = speak(clean, language)
+                except Exception:
+                    audio = None  # awaaz na bane to bhi text jawab dikhta rahe
+            st.session_state.messages.append(
+                {"role": "assistant", "content": clean, "verdict": verdict, "reteach": round_no,
+                 "audio": audio, "autoplay": bool(audio)}
+            )
             st.session_state.followups = followups
 
             if verdict == "SAHI":
