@@ -7,7 +7,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 import pipeline.db as dbmod
-from pipeline.prompts import build_system_prompt, language_reminder
+from pipeline.prompts import VISION_RULES, build_system_prompt, language_reminder
 from pipeline.quiz import Quiz, build_quiz_prompt, parse_quiz
 
 load_dotenv()
@@ -33,6 +33,21 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+
+
+ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
+MAX_IMAGE_B64 = 7_000_000  # taqreeban 5 MB ki image
+
+
+class ImageChatRequest(BaseModel):
+    message: str = "Is image mein kya hai? Mujhe samjhao."
+    image_base64: str = Field(min_length=4)
+    mime_type: str = "image/png"
+    language: str = "roman_urdu"
+    level: str = "Beginner"
+    personality: str = "friendly"
+    user: str | None = None
+    session_id: str | None = None
 
 
 class QuizRequest(BaseModel):
@@ -101,6 +116,25 @@ def chat(req: ChatRequest):
     reply = extract_text(get_llm().invoke(msgs).content)
     if req.user:
         dbmod.save_chat_turn(req.user, req.session_id, req.message, reply, req.mode)
+    return ChatResponse(reply=reply)
+
+
+@app.post("/chat/image", response_model=ChatResponse)
+def chat_image(req: ImageChatRequest):
+    if req.mime_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=422, detail="Sirf PNG, JPEG ya WEBP image chalegi")
+    if len(req.image_base64) > MAX_IMAGE_B64:
+        raise HTTPException(status_code=413, detail="Image bohat bari hai (5 MB se kam rakho)")
+    system = build_system_prompt(req.language, req.level, "samjhao", personality=req.personality)
+    system += " " + VISION_RULES
+    content = [
+        {"type": "text", "text": f"{req.message}\n\n{language_reminder(req.language)}"},
+        {"type": "image_url", "image_url": f"data:{req.mime_type};base64,{req.image_base64}"},
+    ]
+    msgs = [SystemMessage(system), HumanMessage(content=content)]
+    reply = extract_text(get_llm().invoke(msgs).content)
+    if req.user:
+        dbmod.save_chat_turn(req.user, req.session_id, f"🖼️ {req.message}", reply, "image")
     return ChatResponse(reply=reply)
 
 
