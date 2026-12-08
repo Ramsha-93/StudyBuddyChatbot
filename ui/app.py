@@ -327,7 +327,8 @@ def ask_image(message, image_bytes, mime, level, personality, language, user=Non
 
 
 def ask_notes(topic, turns, level, language):
-    payload = {"topic": topic, "chat": turns, "level": level, "language": LANGUAGES[language]}
+    payload = {"topic": topic, "chat": turns, "level": level,
+               "language": LANGUAGES[language], "user": current_user()}
     r = requests.post(f"{API_URL}/notes/generate", json=payload, timeout=120)
     r.raise_for_status()
     d = r.json()
@@ -433,6 +434,12 @@ CONFUSED_RE = re.compile(
 RETEACH_TEXT = "Mujhe samajh nahi aya, dobara samjhao."
 
 
+def start_with_name():
+    name = (st.session_state.get("gate_name") or "").strip()
+    if name:
+        st.session_state.user = name
+
+
 def set_pending(text):
     st.session_state.pending = text
 
@@ -486,7 +493,7 @@ with st.sidebar:
 
     st.markdown("<div class='section-label'>👤 Tumhara naam</div>", unsafe_allow_html=True)
     st.text_input("Naam", key="user", placeholder="jaise ayesha", label_visibility="collapsed")
-    st.caption("Naam likho to chat aur quiz results save honge.")
+    st.caption("Isi naam se tumhari chat, quiz aur progress save hoti hai.")
     if current_user():
         st.query_params["user"] = current_user()
 
@@ -762,6 +769,20 @@ div[data-baseweb="popover"] ul {background:var(--card);}
 """
 
 st.markdown(f"<style>:root{{{VARS}}}{STATIC_CSS}</style>", unsafe_allow_html=True)
+
+# ---------------------------------------------------------------- Naam ka gate
+if not current_user():
+    st.markdown(
+        "<div class='hero'><h1>📚 Study Buddy</h1>"
+        "<p>Shuru karne ke liye apna naam likho. Isi naam se tumhari chat, quiz aur progress save hogi, "
+        "aur tutor tumhari kamzoriyan yaad rakhega.</p></div>",
+        unsafe_allow_html=True,
+    )
+    with st.form("gate"):
+        st.text_input("Tumhara naam", key="gate_name", placeholder="jaise ayesha")
+        st.form_submit_button("🚀 Shuru karo", on_click=start_with_name)
+    st.caption("Ye password nahi, sirf pehchan hai. Wahi naam dobara likho to purani history wapas aa jayegi.")
+    st.stop()
 
 # ---------------------------------------------------------------- Input first (pinned bottom)
 prompt = st.chat_input("Apna sawal ya topic likho...")

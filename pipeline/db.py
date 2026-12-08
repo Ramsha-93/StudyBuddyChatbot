@@ -145,6 +145,27 @@ def get_last_session_messages(user, limit=60) -> list:
         return []
 
 
+def get_recent_questions(user, limit=8) -> list:
+    """User ke aakhri sawalon ke texts (sab sessions se), naye se purane.
+    Tutor ke context ke liye: student ne haal mein kya parha."""
+    db = get_db()
+    if db is None:
+        return []
+    try:
+        cur = (
+            db.chats.find(
+                {"user": normalize_user(user), "role": "user"},
+                {"_id": 0, "content": 1},
+            )
+            .sort("created_at", -1)
+            .limit(limit)
+        )
+        return [m["content"] for m in cur if m.get("content")]
+    except Exception as e:  # noqa: BLE001
+        print(f"[db] recent questions nahi mile: {e}")
+        return []
+
+
 def get_all_quiz_results(user, limit=200) -> list:
     """Analysis ke liye saare quiz results (details ke baghair)."""
     db = get_db()
