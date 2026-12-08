@@ -224,6 +224,7 @@ def progress_summary(user: str):
     stats = progress.topic_stats(dbmod.get_all_quiz_results(user))
     return {
         "user": dbmod.normalize_user(user),
+        "overall": progress.overall(stats),
         "topics": stats,
         "weak": [s for s in stats if s["status"] == "weak"],
         "plan": progress.revision_plan(stats),

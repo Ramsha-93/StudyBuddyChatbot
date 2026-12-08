@@ -502,13 +502,23 @@ with st.sidebar:
         "<div class='l'>Jawab</div></div>",
         unsafe_allow_html=True,
     )
-    st.markdown("<div class='section-label'>📝 Quiz score (sirf Quiz mode)</div>", unsafe_allow_html=True)
-    if graded:
+    st.markdown("<div class='section-label'>📝 Quiz accuracy</div>", unsafe_allow_html=True)
+    shown = None
+    if current_user():
+        ov = fetch_progress(current_user()).get("overall")
+        if ov and ov["total"]:
+            shown = (ov["percent"], ov["correct"], ov["wrong"], ov["total"])
+            st.caption(f"👤 {current_user()} ke sab saved quizzes")
+    elif graded:
+        shown = (accuracy, score["correct"], score["wrong"], graded)
+        st.caption("Is session ka score (naam likho to save hoga)")
+    if shown:
+        pct, ok, bad, tot = shown
         st.markdown(
-            f"<div class='scorecard'><div class='srow'><span>Accuracy</span><b>{accuracy}%</b></div>"
-            f"<div class='bar'><div class='fill' style='width:{accuracy}%'></div></div>"
-            f"<div class='srow small'><span>✅ Sahi: {score['correct']}</span>"
-            f"<span>❌ Ghalat: {score['wrong']}</span><span>Total: {graded}</span></div></div>",
+            f"<div class='scorecard'><div class='srow'><span>Accuracy</span><b>{pct}%</b></div>"
+            f"<div class='bar'><div class='fill' style='width:{pct}%'></div></div>"
+            f"<div class='srow small'><span>✅ Sahi: {ok}</span>"
+            f"<span>❌ Ghalat: {bad}</span><span>Total: {tot}</span></div></div>",
             unsafe_allow_html=True,
         )
     else:

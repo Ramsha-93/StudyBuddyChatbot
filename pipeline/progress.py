@@ -60,3 +60,15 @@ def revision_plan(stats: list, now=None) -> list:
                      "action": action, "reason": reason})
     order = {"weak": 0, "okay": 1, "strong": 2}
     return sorted(plan, key=lambda p: (order[p["status"]], p["percent"]))
+
+
+def overall(stats: list) -> dict:
+    """User ke sab quizzes ka kul hisaab."""
+    correct = sum(s["correct"] for s in stats)
+    total = sum(s["total"] for s in stats)
+    return {
+        "correct": correct,
+        "wrong": total - correct,
+        "total": total,
+        "percent": round(100 * correct / total) if total else 0,
+    }
