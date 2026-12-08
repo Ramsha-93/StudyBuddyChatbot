@@ -143,3 +143,20 @@ def get_last_session_messages(user, limit=60) -> list:
     except Exception as e:  # noqa: BLE001
         print(f"[db] chat history nahi mili: {e}")
         return []
+
+
+def get_all_quiz_results(user, limit=200) -> list:
+    """Analysis ke liye saare quiz results (details ke baghair)."""
+    db = get_db()
+    if db is None:
+        return []
+    try:
+        cur = (
+            db.quiz_results.find({"user": normalize_user(user)}, {"_id": 0, "details": 0})
+            .sort("created_at", -1)
+            .limit(limit)
+        )
+        return list(cur)
+    except Exception as e:  # noqa: BLE001
+        print(f"[db] quiz results nahi mile: {e}")
+        return []
