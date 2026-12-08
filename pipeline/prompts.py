@@ -71,6 +71,7 @@ def build_system_prompt(
     desi_examples: bool = True,
     personality: str = "friendly",
     reteach_round: int = 0,
+    student_context: str = "",
 ) -> str:
     lang = (
         "Jawab Roman Urdu mein do (Urdu Roman script mein), jahan zaroorat ho "
@@ -102,6 +103,8 @@ def build_system_prompt(
         )
     prompt += QUIZ_RULES if mode == "quiz" else FOLLOWUP_RULES
     prompt += " " + reteach_instruction(reteach_round)
+    if student_context:
+        prompt += " " + student_context
     return prompt
 
 
