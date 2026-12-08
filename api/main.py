@@ -1,6 +1,7 @@
 import base64
 import binascii
 import os
+from datetime import datetime
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -9,6 +10,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 import pipeline.db as dbmod
+import pipeline.notes as notesmod
 import pipeline.progress as progress
 import pipeline.voice as voicemod
 from pipeline.prompts import VISION_RULES, build_system_prompt, language_reminder
@@ -62,6 +64,13 @@ class TranscribeRequest(BaseModel):
 class SpeakRequest(BaseModel):
     text: str = Field(min_length=1)
     language: str = "roman_urdu"
+
+
+class NotesRequest(BaseModel):
+    topic: str | None = None
+    chat: list[Turn] = []
+    language: str = "roman_urdu"
+    level: str = "Beginner"
 
 
 class QuizRequest(BaseModel):
@@ -224,7 +233,46 @@ def progress_summary(user: str):
     stats = progress.topic_stats(dbmod.get_all_quiz_results(user))
     return {
         "user": dbmod.normalize_user(user),
+        "overall": progress.overall(stats),
         "topics": stats,
         "weak": [s for s in stats if s["status"] == "weak"],
         "plan": progress.revision_plan(stats),
+    }
+
+
+def _notes_source(req: NotesRequest) -> str:
+    parts = []
+    if req.topic and req.topic.strip():
+        parts.append(f"Topic: {req.topic.strip()}")
+    turns = [t for t in req.chat[-12:] if t.content.strip()]
+    if turns:
+        lines = [("Student" if t.role == "user" else "Tutor") + ": " + t.content[:1500] for t in turns]
+        parts.append("Baat-cheet:\n" + "\n".join(lines))
+    return "\n\n".join(parts)[:8000]
+
+
+@app.post("/notes/generate")
+def notes_generate(req: NotesRequest):
+    source = _notes_source(req)
+    if not source:
+        raise HTTPException(status_code=422, detail="Topic ya chat chahiye")
+    msgs = [
+        SystemMessage(notesmod.build_notes_prompt(req.language, req.level)),
+        HumanMessage(source),
+    ]
+    last_error = None
+    for _ in range(2):  # ghalat format aaye to dobara try
+        raw = extract_text(get_llm().invoke(msgs).content)
+        try:
+            notes = notesmod.parse_notes(raw)
+            break
+        except ValueError as e:
+            last_error = e
+    else:
+        raise HTTPException(status_code=502, detail=f"Notes nahi ban sake: {last_error}")
+    pdf = notesmod.render_notes_pdf(notes, date_text=datetime.now().strftime("%d %B %Y"))
+    return {
+        "notes": notes,
+        "pdf_base64": base64.b64encode(pdf).decode("ascii"),
+        "filename": notesmod.filename_for(notes),
     }
