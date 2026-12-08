@@ -9,6 +9,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 import pipeline.db as dbmod
+import pipeline.progress as progress
 import pipeline.voice as voicemod
 from pipeline.prompts import VISION_RULES, build_system_prompt, language_reminder
 from pipeline.quiz import Quiz, build_quiz_prompt, parse_quiz
@@ -216,3 +217,14 @@ async def voice_speak(req: SpeakRequest):
     if not audio:
         raise HTTPException(status_code=502, detail="Awaaz khali aayi")
     return {"audio_base64": base64.b64encode(audio).decode("ascii"), "mime_type": "audio/mpeg"}
+
+
+@app.get("/progress/summary")
+def progress_summary(user: str):
+    stats = progress.topic_stats(dbmod.get_all_quiz_results(user))
+    return {
+        "user": dbmod.normalize_user(user),
+        "topics": stats,
+        "weak": [s for s in stats if s["status"] == "weak"],
+        "plan": progress.revision_plan(stats),
+    }
