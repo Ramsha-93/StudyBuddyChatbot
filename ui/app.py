@@ -326,6 +326,14 @@ def ask_image(message, image_bytes, mime, level, personality, language, user=Non
     return r.json()["reply"]
 
 
+def ask_notes(topic, turns, level, language):
+    payload = {"topic": topic, "chat": turns, "level": level, "language": LANGUAGES[language]}
+    r = requests.post(f"{API_URL}/notes/generate", json=payload, timeout=120)
+    r.raise_for_status()
+    d = r.json()
+    return {"bytes": base64.b64decode(d["pdf_base64"]), "filename": d["filename"], "title": d["notes"]["title"]}
+
+
 def ask_quiz(topic, level, language, n=5):
     """Backend se MCQs mangta hai: {"topic", "questions": [...]}"""
     payload = {"topic": topic, "level": level, "language": LANGUAGES[language], "n": n}
@@ -502,13 +510,23 @@ with st.sidebar:
         "<div class='l'>Jawab</div></div>",
         unsafe_allow_html=True,
     )
-    st.markdown("<div class='section-label'>📝 Quiz score (sirf Quiz mode)</div>", unsafe_allow_html=True)
-    if graded:
+    st.markdown("<div class='section-label'>📝 Quiz accuracy</div>", unsafe_allow_html=True)
+    shown = None
+    if current_user():
+        ov = fetch_progress(current_user()).get("overall")
+        if ov and ov["total"]:
+            shown = (ov["percent"], ov["correct"], ov["wrong"], ov["total"])
+            st.caption(f"👤 {current_user()} ke sab saved quizzes")
+    elif graded:
+        shown = (accuracy, score["correct"], score["wrong"], graded)
+        st.caption("Is session ka score (naam likho to save hoga)")
+    if shown:
+        pct, ok, bad, tot = shown
         st.markdown(
-            f"<div class='scorecard'><div class='srow'><span>Accuracy</span><b>{accuracy}%</b></div>"
-            f"<div class='bar'><div class='fill' style='width:{accuracy}%'></div></div>"
-            f"<div class='srow small'><span>✅ Sahi: {score['correct']}</span>"
-            f"<span>❌ Ghalat: {score['wrong']}</span><span>Total: {graded}</span></div></div>",
+            f"<div class='scorecard'><div class='srow'><span>Accuracy</span><b>{pct}%</b></div>"
+            f"<div class='bar'><div class='fill' style='width:{pct}%'></div></div>"
+            f"<div class='srow small'><span>✅ Sahi: {ok}</span>"
+            f"<span>❌ Ghalat: {bad}</span><span>Total: {tot}</span></div></div>",
             unsafe_allow_html=True,
         )
     else:
@@ -538,10 +556,32 @@ with st.sidebar:
                     st.markdown(f"- **{p['action']}.** {p['reason']}")
 
     st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
+    st.text_input("Notes ka topic (khali = is chat se)", key="notes_topic", placeholder="jaise Photosynthesis")
+    if st.button("📄 Study notes (PDF) banao", key="notes_make"):
+        topic = (st.session_state.get("notes_topic") or "").strip()
+        turns = [] if topic else [
+            {"role": m["role"], "content": m["content"]} for m in st.session_state.messages[-12:]
+        ]
+        if not topic and not turns:
+            st.warning("Pehle chat karo ya upar topic likho.")
+        else:
+            try:
+                with st.spinner("Notes ban rahe hain..."):
+                    st.session_state.notes_pdf = ask_notes(topic or None, turns, level, language)
+            except requests.exceptions.ConnectionError:
+                st.error("API se connect nahi ho paya.")
+            except Exception as e:
+                st.error(f"Notes nahi ban sake: {e}")
+    if st.session_state.get("notes_pdf"):
+        pdf = st.session_state.notes_pdf
+        st.download_button(
+            f"⬇️ PDF download karo: {pdf['title'][:28]}",
+            data=pdf["bytes"], file_name=pdf["filename"], mime="application/pdf", key="notes_dl",
+        )
     st.download_button(
-        "📥 Notes download karo",
+        "📥 Chat text (.md)",
         data=transcript(),
-        file_name="study_notes.md",
+        file_name="study_chat.md",
         mime="text/markdown",
         disabled=not st.session_state.messages,
     )
