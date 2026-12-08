@@ -13,6 +13,7 @@ import pipeline.db as dbmod
 import pipeline.notes as notesmod
 import pipeline.progress as progress
 import pipeline.voice as voicemod
+from pipeline.context import build_student_context
 from pipeline.prompts import VISION_RULES, build_system_prompt, language_reminder
 from pipeline.quiz import Quiz, build_quiz_prompt, parse_quiz
 
@@ -68,6 +69,7 @@ class SpeakRequest(BaseModel):
 
 class NotesRequest(BaseModel):
     topic: str | None = None
+    user: str | None = None
     chat: list[Turn] = []
     language: str = "roman_urdu"
     level: str = "Beginner"
@@ -87,6 +89,14 @@ class QuizResultIn(BaseModel):
     correct: int = Field(ge=0)
     total: int = Field(ge=1)
     details: list[dict] = []
+
+
+def student_context(user) -> str:
+    """Naam ho to database se student ka khulasa (kamzor topics, haal ke sawal)."""
+    if not user:
+        return ""
+    stats = progress.topic_stats(dbmod.get_all_quiz_results(user))
+    return build_student_context(stats, dbmod.get_recent_questions(user))
 
 
 def get_llm():
@@ -128,6 +138,7 @@ def chat(req: ChatRequest):
             build_system_prompt(
                 req.language, req.level, req.mode,
                 personality=req.personality, reteach_round=req.reteach_round,
+                student_context=student_context(req.user),
             )
         )
     ]
@@ -148,7 +159,10 @@ def chat_image(req: ImageChatRequest):
         raise HTTPException(status_code=422, detail="Sirf PNG, JPEG ya WEBP image chalegi")
     if len(req.image_base64) > MAX_IMAGE_B64:
         raise HTTPException(status_code=413, detail="Image bohat bari hai (5 MB se kam rakho)")
-    system = build_system_prompt(req.language, req.level, "samjhao", personality=req.personality)
+    system = build_system_prompt(
+        req.language, req.level, "samjhao", personality=req.personality,
+        student_context=student_context(req.user),
+    )
     system += " " + VISION_RULES
     content = [
         {"type": "text", "text": f"{req.message}\n\n{language_reminder(req.language)}"},
@@ -257,7 +271,11 @@ def notes_generate(req: NotesRequest):
     if not source:
         raise HTTPException(status_code=422, detail="Topic ya chat chahiye")
     msgs = [
-        SystemMessage(notesmod.build_notes_prompt(req.language, req.level)),
+        SystemMessage(
+            notesmod.build_notes_prompt(req.language, req.level)
+            + (" Student ke kamzor topics hon to unhein zyada tafseel se samjhao. " + student_context(req.user)
+               if req.user else "")
+        ),
         HumanMessage(source),
     ]
     last_error = None
