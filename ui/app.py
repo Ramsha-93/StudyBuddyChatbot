@@ -267,6 +267,16 @@ def fetch_quiz_history(user):
         return []
 
 
+@st.cache_data(ttl=15)
+def fetch_progress(user):
+    try:
+        r = requests.get(f"{API_URL}/progress/summary", params={"user": user}, timeout=10)
+        r.raise_for_status()
+        return r.json()
+    except Exception:
+        return {"topics": [], "weak": [], "plan": []}
+
+
 def load_saved_chat(user):
     """Naam likha ho to MongoDB se pichli chat wapas lao."""
     try:
@@ -353,6 +363,7 @@ def submit_quiz():
             )
             saved = bool(r.ok and r.json().get("saved"))
             fetch_quiz_history.clear()
+            fetch_progress.clear()
         except Exception:
             saved = False
     st.session_state.quiz_result["saved"] = saved
@@ -511,6 +522,20 @@ with st.sidebar:
                     st.caption(f"{row['topic']}: {row['correct']}/{row['total']} ({row['percent']}%)")
             else:
                 st.caption("Abhi koi saved quiz nahi.")
+
+    if current_user():
+        with st.expander("🎯 Kamzor topics aur revision", expanded=False):
+            prog = fetch_progress(current_user())
+            if not prog["topics"]:
+                st.caption("Quiz do, phir yahan kamzor topics nazar aayenge.")
+            for t in prog["topics"]:
+                icon = {"weak": "🔴", "okay": "🟡", "strong": "🟢"}[t["status"]]
+                st.caption(f"{icon} {t['topic']}: {t['percent']}% ({t['attempts']} quiz)")
+                st.progress(min(t["percent"], 100) / 100)
+            if prog["plan"]:
+                st.markdown("**📅 Revision plan**")
+                for p in prog["plan"]:
+                    st.markdown(f"- **{p['action']}.** {p['reason']}")
 
     st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
     st.download_button(
