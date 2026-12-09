@@ -207,6 +207,8 @@ st.session_state.setdefault("quiz_id", 0)
 st.session_state.setdefault("session_id", uuid.uuid4().hex)
 st.session_state.setdefault("loaded_for", None)
 st.session_state.setdefault("img_n", 0)
+st.session_state.setdefault("welcome_done", False)
+st.session_state.setdefault("mode_pick", "🧠 Samjhao")
 st.session_state.setdefault("mic_n", 0)
 st.session_state.setdefault("user", st.query_params.get("user", ""))
 
@@ -275,6 +277,52 @@ def fetch_progress(user):
         return r.json()
     except Exception:
         return {"topics": [], "weak": [], "plan": []}
+
+
+@st.cache_data(ttl=10)
+def fetch_sessions(user):
+    try:
+        r = requests.get(f"{API_URL}/chat/sessions", params={"user": user, "limit": 8}, timeout=10)
+        r.raise_for_status()
+        return r.json()["sessions"]
+    except Exception:
+        return []
+
+
+def load_session(session_id):
+    """Purani baat-cheet kholo aur usi mein aage barho."""
+    try:
+        r = requests.get(
+            f"{API_URL}/chat/session",
+            params={"user": current_user(), "session_id": session_id}, timeout=10,
+        )
+        r.raise_for_status()
+        msgs = r.json()["messages"]
+    except Exception:
+        msgs = []
+    st.session_state.messages = [{"role": m["role"], "content": m["content"]} for m in msgs]
+    st.session_state.session_id = session_id
+    st.session_state.followups = []
+    st.session_state.reteach = 0
+    st.session_state.quiz = None
+    st.session_state.quiz_result = None
+    st.session_state.welcome_done = True
+    st.session_state.mode_pick = "🧠 Samjhao"
+
+
+def revise_topic(topic, how="explain"):
+    """Kamzor topic: dobara samjhao ya quiz do."""
+    st.session_state.welcome_done = True
+    if how == "quiz":
+        st.session_state.mode_pick = "📝 Quiz"
+        st.session_state.pending = topic
+    else:
+        st.session_state.mode_pick = "🧠 Samjhao"
+        st.session_state.pending = f"{topic} dobara samjhao. Mujhe is mein dikkat hoti hai."
+
+
+def skip_welcome():
+    st.session_state.welcome_done = True
 
 
 def load_saved_chat(user):
@@ -456,6 +504,7 @@ def clear_chat():
     st.session_state.reteach = 0
     st.session_state.session_id = uuid.uuid4().hex
     st.session_state.loaded_for = current_user()
+    st.session_state.welcome_done = True
     st.session_state.quiz = None
     st.session_state.quiz_result = None
     st.session_state.parrot = {"mood": "idle", "kind": "hello", "n": st.session_state.parrot["n"] + 1}
@@ -470,8 +519,16 @@ def transcript():
 
 
 _user = current_user()
-if _user and st.session_state.loaded_for != _user and not st.session_state.messages:
-    st.session_state.messages = load_saved_chat(_user)
+if st.session_state.loaded_for != _user:
+    if st.session_state.loaded_for is not None:  # naam badla: pichle user ka kuch na dikhe
+        st.session_state.messages = []
+        st.session_state.followups = []
+        st.session_state.quiz = None
+        st.session_state.quiz_result = None
+        st.session_state.score = {"correct": 0, "wrong": 0}
+        st.session_state.reteach = 0
+        st.session_state.session_id = uuid.uuid4().hex
+    st.session_state.welcome_done = False
 st.session_state.loaded_for = _user
 
 n_questions = sum(1 for m in st.session_state.messages if m["role"] == "user")
@@ -559,11 +616,22 @@ with st.sidebar:
                 st.progress(min(t["percent"], 100) / 100)
             if prog["plan"]:
                 st.markdown("**📅 Revision plan**")
-                for p in prog["plan"]:
+                for i, p in enumerate(prog["plan"]):
                     st.markdown(f"- **{p['action']}.** {p['reason']}")
+                    st.button("🔁 Abhi revise karo", key=f"rev_{i}", on_click=revise_topic, args=(p["topic"], "explain"))
+
+    if current_user():
+        with st.expander("🕘 Meri purani baat-cheet"):
+            sess = fetch_sessions(current_user())
+            if not sess:
+                st.caption("Abhi koi saved chat nahi.")
+            for i, s in enumerate(sess):
+                st.button(f"{s['title']} ({str(s['last_at'])[:10]})", key=f"sess_{i}",
+                          on_click=load_session, args=(s["session_id"],))
 
     st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
-    st.text_input("Notes ka topic (khali = is chat se)", key="notes_topic", placeholder="jaise Photosynthesis")
+    st.text_input("Notes kis topic par?", key="notes_topic", placeholder="Topic likho, ya khali chhodo")
+    st.caption("Khali chhodo to is chat ke notes banenge.")
     if st.button("📄 Study notes (PDF) banao", key="notes_make"):
         topic = (st.session_state.get("notes_topic") or "").strip()
         turns = [] if topic else [
@@ -585,13 +653,7 @@ with st.sidebar:
             f"⬇️ PDF download karo: {pdf['title'][:28]}",
             data=pdf["bytes"], file_name=pdf["filename"], mime="application/pdf", key="notes_dl",
         )
-    st.download_button(
-        "📥 Chat text (.md)",
-        data=transcript(),
-        file_name="study_chat.md",
-        mime="text/markdown",
-        disabled=not st.session_state.messages,
-    )
+    
     st.button("🗑️ Nayi baat shuru karo", on_click=clear_chat)
 
     tip = TIPS[date.today().toordinal() % len(TIPS)]
@@ -823,11 +885,9 @@ else:
 st.markdown("<div class='section-label'>Mode chuno</div>", unsafe_allow_html=True)
 options = list(MODES.keys())
 if hasattr(st, "pills"):
-    picked = st.pills(
-        "Mode", options, default=st.session_state.last_mode, label_visibility="collapsed"
-    )
+    picked = st.pills("Mode", options, key="mode_pick", label_visibility="collapsed")
 else:
-    picked = st.radio("Mode", options, horizontal=True, label_visibility="collapsed")
+    picked = st.radio("Mode", options, horizontal=True, key="mode_pick", label_visibility="collapsed")
 mode = picked or st.session_state.last_mode
 st.session_state.last_mode = mode
 is_quiz = MODES[mode] == "quiz"
@@ -884,8 +944,34 @@ if not is_quiz:
                 st.session_state.pending = heard
                 st.rerun()
 
+# ---------------------------------------------------------------- Welcome back
+show_welcome = False
+if (current_user() and not is_quiz and not st.session_state.messages
+        and not prompt and not st.session_state.welcome_done):
+    _sessions = fetch_sessions(current_user())
+    _prog = fetch_progress(current_user())
+    _weak = _prog.get("weak") or []
+    if _sessions or _prog.get("topics"):
+        show_welcome = True
+        with st.container(border=True):
+            st.markdown(f"### 👋 Wapas khush aamdeed, {current_user()}!")
+            if _sessions:
+                st.markdown(f"**Aakhri baat:** {_sessions[0]['title']}")
+            if _weak:
+                st.markdown(f"**Kamzor topic:** {_weak[0]['topic']} ({_weak[0]['percent']}%)")
+            c1, c2, c3 = st.columns(3)
+            if _sessions:
+                c1.button("▶️ Wahin se continue karo", key="wb_cont",
+                          on_click=load_session, args=(_sessions[0]["session_id"],))
+            if _weak:
+                c2.button(f"🔁 {_weak[0]['topic'][:18]} samjhao", key="wb_rev",
+                          on_click=revise_topic, args=(_weak[0]["topic"], "explain"))
+                c2.button("📝 Is ka quiz do", key="wb_quiz",
+                          on_click=revise_topic, args=(_weak[0]["topic"], "quiz"))
+            c3.button("➕ Naya topic", key="wb_new", on_click=skip_welcome)
+
 # ---------------------------------------------------------------- Empty state
-if not is_quiz and not st.session_state.messages and not prompt:
+if not is_quiz and not show_welcome and not st.session_state.messages and not prompt:
     cols = st.columns(3)
     cards = [
         ("🧠", "Step by step", "Mushkil concepts asaan tukron mein"),
