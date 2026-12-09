@@ -239,3 +239,18 @@ def get_session_messages(user, session_id, limit=100) -> list:
     except Exception as e:  # noqa: BLE001
         print(f"[db] session messages nahi mile: {e}")
         return []
+
+
+def get_activity_dates(user, limit=1000) -> list:
+    """Un dinon ke waqt jab student ne sawal poochha ya quiz diya (streak ke liye)."""
+    db = get_db()
+    if db is None:
+        return []
+    try:
+        u = normalize_user(user)
+        chats = db.chats.find({"user": u, "role": "user"}, {"_id": 0, "created_at": 1}).limit(limit)
+        quizzes = db.quiz_results.find({"user": u}, {"_id": 0, "created_at": 1}).limit(limit)
+        return [d["created_at"] for d in list(chats) + list(quizzes) if d.get("created_at")]
+    except Exception as e:  # noqa: BLE001
+        print(f"[db] activity dates nahi mile: {e}")
+        return []

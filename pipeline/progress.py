@@ -1,8 +1,9 @@
-"""Quiz ke natijon se kamzor topics aur revision plan (database ke baghair test ho sakta hai)."""
-from datetime import datetime, timezone
+"""Quiz ke natijon se kamzor topics, revision plan aur streak (database ke baghair test ho sakta hai)."""
+from datetime import datetime, timedelta, timezone
 
 WEAK_BELOW = 60     # is se kam percent = weak
 STRONG_FROM = 80    # is se zyada = strong
+PKT_HOURS = 5       # din ki hadd Pakistan ke waqt (UTC+5) se
 
 
 def topic_stats(results: list) -> list:
@@ -71,4 +72,45 @@ def overall(stats: list) -> dict:
         "wrong": total - correct,
         "total": total,
         "percent": round(100 * correct / total) if total else 0,
+    }
+
+
+def _local_day(at):
+    if at.tzinfo is None:  # MongoDB naive UTC deta hai
+        at = at.replace(tzinfo=timezone.utc)
+    return (at.astimezone(timezone.utc) + timedelta(hours=PKT_HOURS)).date()
+
+
+def streak_info(dates: list, now=None) -> dict:
+    """Active dinon (sawal ya quiz wale din) se streak nikalo.
+
+    current: lagatar din jo aaj ya kal tak chal rahe hain (kal tak isliye ke aaj
+             abhi din poora nahi hua, streak tootti nahi).
+    best:    ab tak ka sab se lamba silsila.
+    today:   kya aaj kuch parha?
+    """
+    now = now or datetime.now(timezone.utc)
+    today = _local_day(now)
+    days = sorted({_local_day(d) for d in dates if d is not None})
+    if not days:
+        return {"current": 0, "best": 0, "today": False, "active_days": 0, "last_day": None}
+
+    best = run = 1
+    for prev, cur in zip(days, days[1:]):
+        run = run + 1 if (cur - prev).days == 1 else 1
+        best = max(best, run)
+
+    day_set = set(days)
+    done_today = today in day_set
+    cursor = today if done_today else today - timedelta(days=1)
+    current = 0
+    while cursor in day_set:
+        current += 1
+        cursor -= timedelta(days=1)
+    return {
+        "current": current,
+        "best": best,
+        "today": done_today,
+        "active_days": len(days),
+        "last_day": days[-1].isoformat(),
     }

@@ -597,6 +597,21 @@ with st.sidebar:
         st.caption("Abhi koi quiz jawab nahi diya. Upar '📝 Quiz' mode chuno aur MCQ ka jawab do.")
 
     if current_user():
+        sk = fetch_progress(current_user()).get("streak") or {}
+        if sk.get("active_days"):
+            st.markdown("<div class='section-label'>🔥 Streak</div>", unsafe_allow_html=True)
+            s1, s2 = st.columns(2)
+            s1.markdown(
+                f"<div class='stat'><div class='n'>{sk['current']}</div><div class='l'>Din ki streak</div></div>",
+                unsafe_allow_html=True,
+            )
+            s2.markdown(
+                f"<div class='stat'><div class='n'>{sk['best']}</div><div class='l'>Best streak</div></div>",
+                unsafe_allow_html=True,
+            )
+            st.caption("✅ Aaj ka kaam ho gaya" if sk["today"] else "Aaj abhi tak kuch nahi parha. Streak bachao!")
+
+    if current_user():
         with st.expander("📈 Pichle quiz results"):
             rows = fetch_quiz_history(current_user())
             if rows:
