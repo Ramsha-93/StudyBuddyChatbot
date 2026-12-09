@@ -261,6 +261,7 @@ def progress_summary(user: str):
         "topics": stats,
         "weak": [s for s in stats if s["status"] == "weak"],
         "plan": progress.revision_plan(stats),
+        "streak": progress.streak_info(dbmod.get_activity_dates(user)),
     }
 
 
