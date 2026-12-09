@@ -145,27 +145,6 @@ def get_last_session_messages(user, limit=60) -> list:
         return []
 
 
-def get_recent_questions(user, limit=8) -> list:
-    """User ke aakhri sawalon ke texts (sab sessions se), naye se purane.
-    Tutor ke context ke liye: student ne haal mein kya parha."""
-    db = get_db()
-    if db is None:
-        return []
-    try:
-        cur = (
-            db.chats.find(
-                {"user": normalize_user(user), "role": "user"},
-                {"_id": 0, "content": 1},
-            )
-            .sort("created_at", -1)
-            .limit(limit)
-        )
-        return [m["content"] for m in cur if m.get("content")]
-    except Exception as e:  # noqa: BLE001
-        print(f"[db] recent questions nahi mile: {e}")
-        return []
-
-
 def get_all_quiz_results(user, limit=200) -> list:
     """Analysis ke liye saare quiz results (details ke baghair)."""
     db = get_db()
@@ -180,4 +159,83 @@ def get_all_quiz_results(user, limit=200) -> list:
         return list(cur)
     except Exception as e:  # noqa: BLE001
         print(f"[db] quiz results nahi mile: {e}")
+        return []
+
+
+def get_recent_questions(user, limit=5) -> list:
+    """Student ke haal ke sawal (tutor ko context dene ke liye)."""
+    from pipeline.context import pick_recent_questions
+
+    db = get_db()
+    if db is None:
+        return []
+    try:
+        cur = (
+            db.chats.find({"user": normalize_user(user), "role": "user"}, {"_id": 0, "content": 1})
+            .sort("created_at", -1)
+            .limit(limit * 4)
+        )
+        return pick_recent_questions([c["content"] for c in cur], limit)
+    except Exception as e:  # noqa: BLE001
+        print(f"[db] recent questions nahi mile: {e}")
+        return []
+
+
+def make_session_title(text, limit=50) -> str:
+    line = re.sub(r"\s+", " ", text or "").strip()
+    if not line:
+        return "Nayi baat-cheet"
+    return line if len(line) <= limit else line[: limit - 3] + "..."
+
+
+def get_sessions(user, limit=10) -> list:
+    """Student ki purani baat-cheet ki list (nayi pehle)."""
+    db = get_db()
+    if db is None:
+        return []
+    try:
+        rows = db.chats.aggregate(
+            [
+                {"$match": {"user": normalize_user(user)}},
+                {"$sort": {"created_at": 1}},
+                {
+                    "$group": {
+                        "_id": "$session_id",
+                        "first": {"$first": "$content"},
+                        "last_at": {"$max": "$created_at"},
+                        "count": {"$sum": 1},
+                    }
+                },
+                {"$sort": {"last_at": -1}},
+                {"$limit": limit},
+            ]
+        )
+        return [
+            {
+                "session_id": r["_id"],
+                "title": make_session_title(r["first"]),
+                "last_at": r["last_at"],
+                "messages": r["count"],
+            }
+            for r in rows
+            if r["_id"]
+        ]
+    except Exception as e:  # noqa: BLE001
+        print(f"[db] sessions nahi mili: {e}")
+        return []
+
+
+def get_session_messages(user, session_id, limit=100) -> list:
+    db = get_db()
+    if db is None:
+        return []
+    try:
+        cur = (
+            db.chats.find({"user": normalize_user(user), "session_id": session_id}, {"_id": 0})
+            .sort("created_at", 1)
+            .limit(limit)
+        )
+        return [{"role": m["role"], "content": m["content"]} for m in cur]
+    except Exception as e:  # noqa: BLE001
+        print(f"[db] session messages nahi mile: {e}")
         return []

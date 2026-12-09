@@ -175,6 +175,16 @@ def chat_image(req: ImageChatRequest):
     return ChatResponse(reply=reply)
 
 
+@app.get("/chat/sessions")
+def chat_sessions(user: str, limit: int = 10):
+    return {"user": dbmod.normalize_user(user), "sessions": dbmod.get_sessions(user, min(max(limit, 1), 30))}
+
+
+@app.get("/chat/session")
+def chat_session(user: str, session_id: str):
+    return {"messages": dbmod.get_session_messages(user, session_id)}
+
+
 @app.get("/chat/history")
 def chat_history(user: str):
     return {"user": dbmod.normalize_user(user), "messages": dbmod.get_last_session_messages(user)}
