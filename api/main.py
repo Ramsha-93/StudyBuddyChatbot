@@ -254,7 +254,8 @@ async def voice_speak(req: SpeakRequest):
 
 @app.get("/progress/summary")
 def progress_summary(user: str):
-    stats = progress.topic_stats(dbmod.get_all_quiz_results(user))
+    results = dbmod.get_all_quiz_results(user)
+    stats = progress.topic_stats(results)
     return {
         "user": dbmod.normalize_user(user),
         "overall": progress.overall(stats),
@@ -262,6 +263,10 @@ def progress_summary(user: str):
         "weak": [s for s in stats if s["status"] == "weak"],
         "plan": progress.revision_plan(stats),
         "streak": progress.streak_info(dbmod.get_activity_dates(user)),
+        "recent": [
+            {k: r.get(k) for k in ("topic", "percent", "correct", "total", "created_at")}
+            for r in results[:20]
+        ],
     }
 
 

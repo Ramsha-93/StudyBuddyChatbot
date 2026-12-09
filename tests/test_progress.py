@@ -52,11 +52,13 @@ def test_summary_endpoint(monkeypatch):
         db, "get_all_quiz_results",
         lambda user, limit=200: [rec("Functions", 1, 5, 0), rec("Loops", 5, 5, 0)],
     )
+    monkeypatch.setattr(db, "get_activity_dates", lambda user: [])
     r = client.get("/progress/summary", params={"user": "ayesha"})
     body = r.json()
     assert r.status_code == 200 and body["user"] == "ayesha"
     assert [t["topic"] for t in body["weak"]] == ["Functions"]
     assert body["plan"][0]["topic"] == "Functions"
+    assert [quiz["topic"] for quiz in body["recent"]] == ["Functions", "Loops"]
 
 
 def test_overall_adds_up_all_topics():

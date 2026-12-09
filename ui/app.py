@@ -1,5 +1,6 @@
 import io
 import base64
+import inspect
 import math
 import os
 import re
@@ -15,6 +16,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
+try:
+    CHAT_INPUT_PARAMS = inspect.signature(st.chat_input).parameters
+except (TypeError, ValueError):
+    CHAT_INPUT_PARAMS = {}
 
 MODES = {
     "🧠 Samjhao": "samjhao",
@@ -208,6 +213,7 @@ st.session_state.setdefault("session_id", uuid.uuid4().hex)
 st.session_state.setdefault("loaded_for", None)
 st.session_state.setdefault("img_n", 0)
 st.session_state.setdefault("welcome_done", False)
+st.session_state.setdefault("view", "chat")
 st.session_state.setdefault("mode_pick", "🧠 Samjhao")
 st.session_state.setdefault("mic_n", 0)
 st.session_state.setdefault("user", st.query_params.get("user", ""))
@@ -307,12 +313,14 @@ def load_session(session_id):
     st.session_state.quiz = None
     st.session_state.quiz_result = None
     st.session_state.welcome_done = True
+    st.session_state.view = "chat"
     st.session_state.mode_pick = "🧠 Samjhao"
 
 
 def revise_topic(topic, how="explain"):
     """Kamzor topic: dobara samjhao ya quiz do."""
     st.session_state.welcome_done = True
+    st.session_state.view = "chat"
     if how == "quiz":
         st.session_state.mode_pick = "📝 Quiz"
         st.session_state.pending = topic
@@ -323,6 +331,81 @@ def revise_topic(topic, how="explain"):
 
 def skip_welcome():
     st.session_state.welcome_done = True
+
+
+def set_view(view):
+    st.session_state.view = view
+
+
+def render_dashboard():
+    user = current_user()
+    prog = fetch_progress(user)
+    topics = prog.get("topics") or []
+    overall = prog.get("overall") or {"correct": 0, "wrong": 0, "total": 0, "percent": 0}
+    chart_color = "#a78bfa" if dark else "#7c3aed"
+    if not topics:
+        st.markdown(
+            f"<div class='hero compact'><h1>📊 {user} ki progress</h1></div>",
+            unsafe_allow_html=True,
+        )
+        st.info("Abhi koi quiz nahi diya. Quiz mode mein quiz do, phir yahan progress nazar aayegi.")
+        st.button("💬 Chat par wapas", key="dashboard_back_empty",
+                  on_click=set_view, args=("chat",))
+        return
+
+    streak = prog.get("streak") or {}
+    streak_days = streak.get("current", 0) if isinstance(streak, dict) else 0
+    st.markdown(
+        f"<div class='hero compact'><h1>📊 {user} ki progress</h1></div>",
+        unsafe_allow_html=True,
+    )
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Overall accuracy", f"{overall['percent']}%")
+    c2.metric("Quizzes", sum(topic.get("attempts", 0) for topic in topics))
+    c3.metric("Sawal hal kiye", overall["total"])
+    c4.metric("🔥 Study streak", f"{streak_days} din")
+
+    st.markdown("<div class='section-label'>Topic ke hisaab se score (%)</div>",
+                unsafe_allow_html=True)
+    st.bar_chart(
+        {"Score %": {topic["topic"]: topic["percent"] for topic in topics}},
+        color=chart_color,
+    )
+
+    recent = prog.get("recent") or []
+    if len(recent) >= 2:
+        st.markdown("<div class='section-label'>Pichle quizzes ka score (%)</div>",
+                    unsafe_allow_html=True)
+        st.line_chart(
+            {"Score %": [result["percent"] for result in reversed(recent)]},
+            color=chart_color,
+        )
+
+    weak_topics = prog.get("weak") or []
+    st.markdown("<div class='section-label'>🔴 Kamzor topics</div>",
+                unsafe_allow_html=True)
+    if not weak_topics:
+        st.success("Koi kamzor topic nahi. Shabash!")
+    for i, topic in enumerate(weak_topics):
+        col_topic, col_explain, col_quiz = st.columns([3, 1.4, 1.4])
+        col_topic.markdown(f"**{topic['topic']}**: {topic['percent']}%")
+        col_explain.button(
+            "🔁 Samjhao", key=f"dashboard_explain_{i}",
+            on_click=revise_topic, args=(topic["topic"], "explain"),
+        )
+        col_quiz.button(
+            "📝 Quiz do", key=f"dashboard_quiz_{i}",
+            on_click=revise_topic, args=(topic["topic"], "quiz"),
+        )
+
+    plan = prog.get("plan") or []
+    if plan:
+        st.markdown("<div class='section-label'>📅 Revision plan</div>",
+                    unsafe_allow_html=True)
+        for item in plan:
+            st.markdown(f"- **{item['action']}.** {item['reason']}")
+    st.button("💬 Chat par wapas", key="dashboard_back",
+              on_click=set_view, args=("chat",))
 
 
 def load_saved_chat(user):
@@ -391,6 +474,21 @@ def ask_quiz(topic, level, language, n=5):
     return r.json()
 
 
+def react_to_quiz_answer(question_index):
+    quiz = st.session_state.quiz
+    question = quiz["questions"][question_index]
+    selected = st.session_state.get(f"qz{quiz['id']}_{question_index}")
+    if selected not in question["options"]:
+        return
+    correct = question["options"].index(selected) == question["answer_index"]
+    st.session_state.parrot = {
+        "mood": "happy" if correct else "sad",
+        "kind": "correct" if correct else "wrong",
+        "n": st.session_state.parrot["n"] + 1,
+    }
+    st.session_state.sound = "happy" if correct else "sad"
+
+
 def submit_quiz():
     quiz = st.session_state.quiz
     chosen, correct = [], 0
@@ -449,6 +547,7 @@ def render_quiz():
                 st.radio(
                     "Jawab chuno", q["options"], index=None,
                     key=f"qz{quiz['id']}_{i}", label_visibility="collapsed",
+                    on_change=react_to_quiz_answer, args=(i,),
                 )
             else:
                 chosen = res["chosen"][i]
@@ -539,7 +638,8 @@ accuracy = round(100 * score["correct"] / graded) if graded else 0
 # ---------------------------------------------------------------- Sidebar
 with st.sidebar:
     st.markdown(
-        "<div class='brand'><div class='logo'>📚</div><b>Study Buddy</b></div>",
+        "<div class='brand'><div class='logo'>📚</div>"
+        "<div class='brand-copy'><b>Study Buddy</b><span>Your learning space</span></div></div>",
         unsafe_allow_html=True,
     )
     st.markdown("<div class='section-label'>Theme & awaaz</div>", unsafe_allow_html=True)
@@ -602,14 +702,13 @@ with st.sidebar:
             st.markdown("<div class='section-label'>🔥 Streak</div>", unsafe_allow_html=True)
             s1, s2 = st.columns(2)
             s1.markdown(
-                f"<div class='stat'><div class='n'>{sk['current']}</div><div class='l'>Din ki streak</div></div>",
+                f"<div class='stat streak-stat'><div class='n'>{sk['current']}</div><div class='l'>Din ki streak</div></div>",
                 unsafe_allow_html=True,
             )
             s2.markdown(
-                f"<div class='stat'><div class='n'>{sk['best']}</div><div class='l'>Best streak</div></div>",
+                f"<div class='stat streak-stat'><div class='n'>{sk['best']}</div><div class='l'>Best streak</div></div>",
                 unsafe_allow_html=True,
             )
-            st.caption("✅ Aaj ka kaam ho gaya" if sk["today"] else "Aaj abhi tak kuch nahi parha. Streak bachao!")
 
     if current_user():
         with st.expander("📈 Pichle quiz results"):
@@ -645,6 +744,12 @@ with st.sidebar:
                           on_click=load_session, args=(s["session_id"],))
 
     st.markdown("<div class='section-label'>Actions</div>", unsafe_allow_html=True)
+    st.button(
+        "💬 Chat par wapas" if st.session_state.view == "dashboard" else "📊 Meri progress",
+        key="view_button", on_click=set_view,
+        args=("chat" if st.session_state.view == "dashboard" else "dashboard",),
+        type="primary",
+    )
     st.text_input("Notes kis topic par?", key="notes_topic", placeholder="Topic likho, ya khali chhodo")
     st.caption("Khali chhodo to is chat ke notes banenge.")
     if st.button("📄 Study notes (PDF) banao", key="notes_make"):
@@ -704,6 +809,58 @@ header[data-testid="stHeader"] {background:transparent;}
 
 section[data-testid="stSidebar"], section[data-testid="stSidebar"] > div {background:var(--sidebar);}
 section[data-testid="stSidebar"] {border-right:1px solid var(--border);}
+section[data-testid="stSidebar"] .block-container {padding:1.5rem 1rem 2rem;}
+section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.65rem;}
+section[data-testid="stSidebar"] .section-label {
+    color:var(--primary); font-size:.68rem; letter-spacing:.1em;
+    margin:16px 0 3px; padding:2px 0 2px 8px; border-left:2px solid var(--primary);
+}
+section[data-testid="stSidebar"] .brand {
+    padding:13px; margin:0 0 5px; border:1px solid var(--border);
+    border-radius:18px; background:linear-gradient(135deg,var(--card),var(--primary-soft));
+    box-shadow:0 8px 22px rgba(36,20,70,.08);
+}
+section[data-testid="stSidebar"] .brand .logo {
+    width:44px; height:44px; border-radius:14px;
+    box-shadow:0 5px 14px rgba(76,29,149,.22);
+}
+section[data-testid="stSidebar"] .brand-copy {display:flex; flex-direction:column; gap:2px;}
+section[data-testid="stSidebar"] .brand-copy b {font-size:1.08rem; line-height:1.2;}
+section[data-testid="stSidebar"] .brand-copy span {font-size:.7rem; color:var(--muted);}
+section[data-testid="stSidebar"] [data-testid="stTextInput"] input {
+    border-radius:12px; border-color:var(--border); background:var(--card); color:var(--text);
+}
+section[data-testid="stSidebar"] [data-testid="stTextInput"] input:focus {
+    border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-soft);
+}
+section[data-testid="stSidebar"] [data-baseweb="select"] > div {
+    border-radius:12px; min-height:42px;
+}
+section[data-testid="stSidebar"] .stat {
+    border-radius:16px; padding:12px 8px;
+    background:linear-gradient(145deg,var(--card),var(--primary-soft));
+    box-shadow:0 5px 14px rgba(36,20,70,.05);
+}
+section[data-testid="stSidebar"] .stat.streak-stat {border:1px solid var(--border); margin-bottom:10px;}
+section[data-testid="stSidebar"] .scorecard {
+    border-radius:16px; box-shadow:0 5px 14px rgba(36,20,70,.05);
+}
+section[data-testid="stSidebar"] details {
+    border:1px solid var(--border); border-radius:14px;
+    background:var(--card); padding:2px 10px;
+}
+section[data-testid="stSidebar"] details summary {font-weight:500;}
+section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {
+    color:var(--muted); font-size:.74rem; line-height:1.45;
+}
+section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+    color:#fff; border:0; background:linear-gradient(135deg,#6d28d9,var(--primary));
+    box-shadow:0 6px 16px rgba(109,40,217,.2);
+}
+section[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover {
+    border:0; box-shadow:0 8px 20px rgba(109,40,217,.3);
+}
+section[data-testid="stSidebar"] .stButton > button[kind="primary"]:hover p {color:#fff;}
 
 /* Audio chhupao (sirf awaaz chale) */
 [data-testid="stElementContainer"]:has([data-testid="stAudio"]), [data-testid="stAudio"] {
@@ -861,8 +1018,44 @@ if not current_user():
     st.caption("Ye password nahi, sirf pehchan hai. Wahi naam dobara likho to purani history wapas aa jayegi.")
     st.stop()
 
+# ---------------------------------------------------------------- Dashboard
+if st.session_state.view == "dashboard":
+    render_dashboard()
+    st.stop()
+
 # ---------------------------------------------------------------- Input first (pinned bottom)
-prompt = st.chat_input("Apna sawal ya topic likho...")
+selected_mode = st.session_state.get("mode_pick") or st.session_state.get("last_mode")
+media_allowed = MODES.get(selected_mode) != "quiz"
+chat_input_options = {"key": "chat_composer"}
+if media_allowed and "accept_file" in CHAT_INPUT_PARAMS:
+    chat_input_options.update({
+        "accept_file": True,
+        "file_type": ["png", "jpg", "jpeg", "webp"],
+    })
+if media_allowed and "accept_audio" in CHAT_INPUT_PARAMS:
+    chat_input_options["accept_audio"] = True
+
+submission = st.chat_input("Apna sawal ya topic likho...", **chat_input_options)
+prompt = None
+attached = None
+if submission is not None:
+    if hasattr(submission, "text"):
+        prompt = submission.text.strip() or None
+        files = getattr(submission, "files", ())
+        attached = files[0] if files else None
+        recording = getattr(submission, "audio", None)
+        if recording is not None:
+            try:
+                spoken_text = transcribe(recording.getvalue(), recording.type or "audio/wav")
+                prompt = "\n".join(text for text in (prompt, spoken_text.strip()) if text)
+            except requests.exceptions.ConnectionError:
+                st.error("API se connect nahi ho paya.")
+            except Exception as e:
+                st.error(f"Awaaz samajh nahi aayi, dobara bolo. ({e})")
+        if attached is not None and not prompt:
+            prompt = IMAGE_DEFAULT_TEXT
+    else:
+        prompt = submission
 if st.session_state.pending:
     prompt = st.session_state.pending
     st.session_state.pending = None
@@ -927,8 +1120,7 @@ if is_quiz and prompt:
         st.rerun()
 
 # ---------------------------------------------------------------- Screenshot upload
-attached = None
-if not is_quiz:
+if not is_quiz and "accept_file" not in CHAT_INPUT_PARAMS:
     with st.expander("📷 Screenshot ya photo se poocho"):
         attached = st.file_uploader(
             "Code, diagram ya sawal ki image",
@@ -942,7 +1134,7 @@ if not is_quiz:
             st.caption("Ya neeche apna sawal likho, image us ke saath chali jayegi.")
 
 # ---------------------------------------------------------------- Voice input
-if not is_quiz:
+if not is_quiz and "accept_audio" not in CHAT_INPUT_PARAMS:
     with st.expander("🎤 Bol kar poocho"):
         mic = st.audio_input("Mic dabao aur apna sawal bolo", key=f"mic_{st.session_state.mic_n}")
         if mic is not None and st.button("🗣️ Ye sawal bhejo", key="mic_go"):
