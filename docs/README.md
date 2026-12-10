@@ -2,6 +2,10 @@
 
 Study Buddy is a full-stack AI learning assistant for students. It provides explanations, quizzes, progress tracking, revision plans, saved chat history, image understanding, voice interaction, and PDF study notes.
 
+## Live Application
+
+https://studybuddy-ui-production-b6b96883.up.railway.app
+
 ## Project Objective
 
 The project aims to provide personalized learning in Roman Urdu and English. Students can select their level and teacher personality, ask questions, take quizzes, review weak topics, and continue previous chat sessions.
