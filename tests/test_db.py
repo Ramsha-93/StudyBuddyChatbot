@@ -14,7 +14,7 @@ def test_normalize_user():
 
 def test_quiz_record_has_percent():
     r = db.make_quiz_record("Ali", "Python", "Beginner", 4, 5)
-    assert r["user"] == "ali" and r["percent"] == 80
+    assert r["user_id"] == "Ali" and r["percent"] == 80
 
 
 def test_clean_for_storage_removes_markers():
@@ -32,12 +32,12 @@ def test_without_db_nothing_is_saved(monkeypatch):
 
 def test_quiz_result_endpoint_without_db(monkeypatch):
     monkeypatch.setattr(db, "get_db", lambda: None)
-    r = client.post("/quiz/result", json={"user": "x", "topic": "t", "correct": 1, "total": 2})
+    r = client.post("/quiz/result", json={"topic": "t", "correct": 1, "total": 2})
     assert r.status_code == 200 and r.json() == {"saved": False}
 
 
 def test_quiz_result_rejects_correct_above_total():
-    r = client.post("/quiz/result", json={"user": "x", "topic": "t", "correct": 3, "total": 2})
+    r = client.post("/quiz/result", json={"topic": "t", "correct": 3, "total": 2})
     assert r.status_code == 422
 
 

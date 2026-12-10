@@ -21,19 +21,19 @@ def test_sessions_without_db(monkeypatch):
 def test_sessions_endpoint(monkeypatch):
     rows = [{"session_id": "s1", "title": "Loop kya hai?", "last_at": "2026-12-08", "messages": 4}]
     monkeypatch.setattr(db, "get_sessions", lambda user, limit=10: rows)
-    body = client.get("/chat/sessions", params={"user": "Ayesha"}).json()
-    assert body["user"] == "ayesha" and body["sessions"] == rows
+    body = client.get("/chat/sessions").json()
+    assert body["sessions"] == rows
 
 
 def test_sessions_limit_is_capped(monkeypatch):
     seen = {}
     monkeypatch.setattr(db, "get_sessions", lambda user, limit=10: seen.setdefault("limit", limit) and [])
-    client.get("/chat/sessions", params={"user": "x", "limit": 500})
+    client.get("/chat/sessions", params={"limit": 500})
     assert seen["limit"] == 30
 
 
 def test_session_messages_endpoint(monkeypatch):
     monkeypatch.setattr(db, "get_session_messages",
                         lambda user, sid, limit=100: [{"role": "user", "content": f"{user}:{sid}"}])
-    body = client.get("/chat/session", params={"user": "ali", "session_id": "s9"}).json()
-    assert body["messages"] == [{"role": "user", "content": "ali:s9"}]
+    body = client.get("/chat/session", params={"session_id": "s9"}).json()
+    assert body["messages"] == [{"role": "user", "content": "test-user:s9"}]

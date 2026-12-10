@@ -53,9 +53,9 @@ def test_summary_endpoint(monkeypatch):
         lambda user, limit=200: [rec("Functions", 1, 5, 0), rec("Loops", 5, 5, 0)],
     )
     monkeypatch.setattr(db, "get_activity_dates", lambda user: [])
-    r = client.get("/progress/summary", params={"user": "ayesha"})
+    r = client.get("/progress/summary")
     body = r.json()
-    assert r.status_code == 200 and body["user"] == "ayesha"
+    assert r.status_code == 200 and body["user_id"] == "test-user"
     assert [t["topic"] for t in body["weak"]] == ["Functions"]
     assert body["plan"][0]["topic"] == "Functions"
     assert [quiz["topic"] for quiz in body["recent"]] == ["Functions", "Loops"]
@@ -71,10 +71,14 @@ def test_overall_with_no_quizzes():
 
 
 def test_summary_includes_overall_per_user(monkeypatch):
+    from api.auth import get_current_user_id
+
     data = {
         "ali": [rec("Loops", 5, 5, 0)],
         "sara": [rec("Loops", 1, 5, 0)],
     }
     monkeypatch.setattr(db, "get_all_quiz_results", lambda user, limit=200: data[user])
-    assert client.get("/progress/summary", params={"user": "ali"}).json()["overall"]["percent"] == 100
-    assert client.get("/progress/summary", params={"user": "sara"}).json()["overall"]["percent"] == 20
+    main.app.dependency_overrides[get_current_user_id] = lambda: "ali"
+    assert client.get("/progress/summary").json()["overall"]["percent"] == 100
+    main.app.dependency_overrides[get_current_user_id] = lambda: "sara"
+    assert client.get("/progress/summary").json()["overall"]["percent"] == 20

@@ -5,6 +5,7 @@ import math
 import os
 import re
 import struct
+import time
 import uuid
 import wave
 from datetime import date
@@ -216,12 +217,138 @@ st.session_state.setdefault("welcome_done", False)
 st.session_state.setdefault("view", "chat")
 st.session_state.setdefault("mode_pick", "🧠 Samjhao")
 st.session_state.setdefault("mic_n", 0)
-st.session_state.setdefault("user", st.query_params.get("user", ""))
+st.session_state.setdefault("auth_user", None)
+st.session_state.setdefault("access_token", None)
+st.session_state.setdefault("refresh_token", None)
+st.session_state.setdefault("auth_expires_at", 0)
+st.session_state.setdefault("auth_mode", "Login")
+st.session_state.setdefault("auth_error", None)
+st.session_state.setdefault("auth_notice", None)
 
 
 # ---------------------------------------------------------------- API client
+class SupabaseAuthError(Exception):
+    pass
+
+
+def supabase_auth_request(endpoint, payload=None, access_token=None):
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    anon_key = os.getenv("SUPABASE_ANON_KEY")
+    if not supabase_url or not anon_key:
+        raise SupabaseAuthError("SUPABASE_URL aur SUPABASE_ANON_KEY .env mein set karo.")
+
+    headers = {"apikey": anon_key}
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+    response = requests.post(
+        f"{supabase_url}/auth/v1/{endpoint}",
+        headers=headers,
+        json=payload or {},
+        timeout=15,
+    )
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if not response.ok:
+        message = (
+            data.get("msg") or data.get("message") or data.get("error_description")
+            if isinstance(data, dict) else None
+        )
+        raise SupabaseAuthError(message or "Supabase authentication request failed.")
+    return data
+
+
+def store_auth_session(data):
+    user = data.get("user") or {}
+    access_token = data.get("access_token")
+    if not access_token or not user.get("id"):
+        raise SupabaseAuthError("Login session nahi mili. Email verify karke dobara login karo.")
+    st.session_state.auth_user = {"id": str(user["id"]), "email": user.get("email", "")}
+    st.session_state.access_token = access_token
+    st.session_state.refresh_token = data.get("refresh_token")
+    st.session_state.auth_expires_at = time.time() + int(data.get("expires_in", 3600))
+    st.session_state.auth_error = None
+    st.session_state.auth_notice = None
+
+
+def clear_auth_session():
+    st.session_state.auth_user = None
+    st.session_state.access_token = None
+    st.session_state.refresh_token = None
+    st.session_state.auth_expires_at = 0
+
+
+def refresh_auth_session():
+    access_token = st.session_state.get("access_token")
+    if not access_token or st.session_state.get("auth_expires_at", 0) > time.time() + 60:
+        return
+    refresh_token = st.session_state.get("refresh_token")
+    if not refresh_token:
+        clear_auth_session()
+        st.session_state.auth_error = "Login session expire ho gayi. Dobara login karo."
+        return
+    try:
+        data = supabase_auth_request(
+            "token?grant_type=refresh_token", {"refresh_token": refresh_token}
+        )
+        store_auth_session(data)
+    except SupabaseAuthError:
+        clear_auth_session()
+        st.session_state.auth_error = "Login session expire ho gayi. Dobara login karo."
+    except requests.RequestException:
+        if st.session_state.get("auth_expires_at", 0) <= time.time():
+            clear_auth_session()
+            st.session_state.auth_error = "Login session refresh nahi ho saki. Dobara login karo."
+
+
+def submit_auth_form():
+    email = (st.session_state.get("auth_email") or "").strip()
+    password = st.session_state.get("auth_password") or ""
+    mode = st.session_state.get("auth_mode", "Login")
+    st.session_state.auth_error = None
+    st.session_state.auth_notice = None
+    if not email or not password:
+        st.session_state.auth_error = "Email aur password dono likho."
+    else:
+        endpoint = "signup" if mode == "Sign up" else "token?grant_type=password"
+        try:
+            data = supabase_auth_request(endpoint, {"email": email, "password": password})
+            if data.get("access_token"):
+                store_auth_session(data)
+            elif mode == "Sign up":
+                st.session_state.auth_notice = "Email verify karo, phir login karo."
+            else:
+                st.session_state.auth_error = "Login session nahi mili. Email verify karke dobara try karo."
+        except SupabaseAuthError as exc:
+            st.session_state.auth_error = str(exc)
+        except requests.RequestException:
+            st.session_state.auth_error = "Supabase se connect nahi ho paya. Dobara try karo."
+    st.session_state.auth_password = ""
+
+
+def sign_out():
+    access_token = st.session_state.get("access_token")
+    if access_token:
+        try:
+            supabase_auth_request("logout", access_token=access_token)
+        except (SupabaseAuthError, requests.RequestException):
+            st.session_state.auth_notice = "Local session sign out ho gayi."
+    clear_auth_session()
+    st.session_state.messages = []
+    st.session_state.followups = []
+    st.session_state.quiz = None
+    st.session_state.quiz_result = None
+    st.session_state.auth_mode = "Login"
+
+
+def api_headers():
+    token = st.session_state.get("access_token")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def ask_api(message, history, mode, level, personality, language, reteach_round=0,
-            user=None, session_id=None):
+            session_id=None):
     """FastAPI backend ko call karta hai. Gemini aur prompt backend mein hain."""
     payload = {
         "message": message,
@@ -231,10 +358,9 @@ def ask_api(message, history, mode, level, personality, language, reteach_round=
         "mode": MODES[mode],
         "personality": PERSONALITIES[personality],
         "reteach_round": reteach_round,
-        "user": user,
         "session_id": session_id,
     }
-    r = requests.post(f"{API_URL}/chat", json=payload, timeout=90)
+    r = requests.post(f"{API_URL}/chat", json=payload, headers=api_headers(), timeout=90)
     r.raise_for_status()
     return r.json()["reply"]
 
@@ -262,13 +388,25 @@ def split_followups(text):
 
 
 def current_user():
-    return (st.session_state.get("user") or "").strip() or None
+    user = st.session_state.get("auth_user") or {}
+    return user.get("id")
+
+
+def current_email():
+    user = st.session_state.get("auth_user") or {}
+    return user.get("email", "")
+
+
+refresh_auth_session()
 
 
 @st.cache_data(ttl=15)
-def fetch_quiz_history(user):
+def fetch_quiz_history(user_id):
     try:
-        r = requests.get(f"{API_URL}/quiz/history", params={"user": user, "limit": 8}, timeout=10)
+        r = requests.get(
+            f"{API_URL}/quiz/history", params={"limit": 8},
+            headers=api_headers(), timeout=10,
+        )
         r.raise_for_status()
         return r.json()["results"]
     except Exception:
@@ -276,9 +414,11 @@ def fetch_quiz_history(user):
 
 
 @st.cache_data(ttl=15)
-def fetch_progress(user):
+def fetch_progress(user_id):
     try:
-        r = requests.get(f"{API_URL}/progress/summary", params={"user": user}, timeout=10)
+        r = requests.get(
+            f"{API_URL}/progress/summary", headers=api_headers(), timeout=10
+        )
         r.raise_for_status()
         return r.json()
     except Exception:
@@ -286,9 +426,12 @@ def fetch_progress(user):
 
 
 @st.cache_data(ttl=10)
-def fetch_sessions(user):
+def fetch_sessions(user_id):
     try:
-        r = requests.get(f"{API_URL}/chat/sessions", params={"user": user, "limit": 8}, timeout=10)
+        r = requests.get(
+            f"{API_URL}/chat/sessions", params={"limit": 8},
+            headers=api_headers(), timeout=10,
+        )
         r.raise_for_status()
         return r.json()["sessions"]
     except Exception:
@@ -300,7 +443,7 @@ def load_session(session_id):
     try:
         r = requests.get(
             f"{API_URL}/chat/session",
-            params={"user": current_user(), "session_id": session_id}, timeout=10,
+            params={"session_id": session_id}, headers=api_headers(), timeout=10,
         )
         r.raise_for_status()
         msgs = r.json()["messages"]
@@ -338,14 +481,14 @@ def set_view(view):
 
 
 def render_dashboard():
-    user = current_user()
-    prog = fetch_progress(user)
+    user_name = current_email().split("@")[0]
+    prog = fetch_progress(current_user())
     topics = prog.get("topics") or []
     overall = prog.get("overall") or {"correct": 0, "wrong": 0, "total": 0, "percent": 0}
     chart_color = "#a78bfa" if dark else "#7c3aed"
     if not topics:
         st.markdown(
-            f"<div class='hero compact'><h1>📊 {user} ki progress</h1></div>",
+            f"<div class='hero compact'><h1>📊 {user_name} ki progress</h1></div>",
             unsafe_allow_html=True,
         )
         st.info("Abhi koi quiz nahi diya. Quiz mode mein quiz do, phir yahan progress nazar aayegi.")
@@ -356,7 +499,7 @@ def render_dashboard():
     streak = prog.get("streak") or {}
     streak_days = streak.get("current", 0) if isinstance(streak, dict) else 0
     st.markdown(
-        f"<div class='hero compact'><h1>📊 {user} ki progress</h1></div>",
+        f"<div class='hero compact'><h1>📊 {user_name} ki progress</h1></div>",
         unsafe_allow_html=True,
     )
     c1, c2, c3, c4 = st.columns(4)
@@ -408,10 +551,12 @@ def render_dashboard():
               on_click=set_view, args=("chat",))
 
 
-def load_saved_chat(user):
-    """Naam likha ho to MongoDB se pichli chat wapas lao."""
+def load_saved_chat():
+    """Authenticated user ki latest saved chat load karo."""
     try:
-        r = requests.get(f"{API_URL}/chat/history", params={"user": user}, timeout=10)
+        r = requests.get(
+            f"{API_URL}/chat/history", headers=api_headers(), timeout=10
+        )
         r.raise_for_status()
         return r.json()["messages"]
     except Exception:
@@ -441,7 +586,7 @@ def speak(text, language):
 IMAGE_DEFAULT_TEXT = "Is image mein kya hai? Mujhe samjhao."
 
 
-def ask_image(message, image_bytes, mime, level, personality, language, user=None, session_id=None):
+def ask_image(message, image_bytes, mime, level, personality, language, session_id=None):
     payload = {
         "message": message,
         "image_base64": base64.b64encode(image_bytes).decode("ascii"),
@@ -449,18 +594,21 @@ def ask_image(message, image_bytes, mime, level, personality, language, user=Non
         "language": LANGUAGES[language],
         "level": level,
         "personality": PERSONALITIES[personality],
-        "user": user,
         "session_id": session_id,
     }
-    r = requests.post(f"{API_URL}/chat/image", json=payload, timeout=120)
+    r = requests.post(
+        f"{API_URL}/chat/image", json=payload, headers=api_headers(), timeout=120
+    )
     r.raise_for_status()
     return r.json()["reply"]
 
 
 def ask_notes(topic, turns, level, language):
     payload = {"topic": topic, "chat": turns, "level": level,
-               "language": LANGUAGES[language], "user": current_user()}
-    r = requests.post(f"{API_URL}/notes/generate", json=payload, timeout=120)
+               "language": LANGUAGES[language]}
+    r = requests.post(
+        f"{API_URL}/notes/generate", json=payload, headers=api_headers(), timeout=120
+    )
     r.raise_for_status()
     d = r.json()
     return {"bytes": base64.b64decode(d["pdf_base64"]), "filename": d["filename"], "title": d["notes"]["title"]}
@@ -512,8 +660,9 @@ def submit_quiz():
             ]
             r = requests.post(
                 f"{API_URL}/quiz/result",
-                json={"user": user, "topic": quiz["topic"], "level": quiz.get("level", "Beginner"),
+                json={"topic": quiz["topic"], "level": quiz.get("level", "Beginner"),
                       "correct": correct, "total": total, "details": details},
+                headers=api_headers(),
                 timeout=10,
             )
             saved = bool(r.ok and r.json().get("saved"))
@@ -581,12 +730,6 @@ CONFUSED_RE = re.compile(
 RETEACH_TEXT = "Mujhe samajh nahi aya, dobara samjhao."
 
 
-def start_with_name():
-    name = (st.session_state.get("gate_name") or "").strip()
-    if name:
-        st.session_state.user = name
-
-
 def set_pending(text):
     st.session_state.pending = text
 
@@ -648,11 +791,12 @@ with st.sidebar:
     st.button("🔔 Awaaz test karo", on_click=test_sound)
     voice_reply = st.toggle("🔈 Jawab awaaz mein sunao", value=False, key="voice_reply")
 
-    st.markdown("<div class='section-label'>👤 Tumhara naam</div>", unsafe_allow_html=True)
-    st.text_input("Naam", key="user", placeholder="jaise ayesha", label_visibility="collapsed")
-    st.caption("Isi naam se tumhari chat, quiz aur progress save hoti hai.")
+    st.markdown("<div class='section-label'>👤 Account</div>", unsafe_allow_html=True)
     if current_user():
-        st.query_params["user"] = current_user()
+        st.caption(current_email())
+        st.button("Log out", key="logout_button", on_click=sign_out)
+    else:
+        st.caption("Chat aur progress save karne ke liye login karo.")
 
     st.markdown("<div class='section-label'>Tumhara level</div>", unsafe_allow_html=True)
     level = st.selectbox("Level", LEVELS, label_visibility="collapsed")
@@ -680,7 +824,7 @@ with st.sidebar:
         ov = fetch_progress(current_user()).get("overall")
         if ov and ov["total"]:
             shown = (ov["percent"], ov["correct"], ov["wrong"], ov["total"])
-            st.caption(f"👤 {current_user()} ke sab saved quizzes")
+            st.caption(f"👤 {current_email()} ke sab saved quizzes")
     elif graded:
         shown = (accuracy, score["correct"], score["wrong"], graded)
         st.caption("Is session ka score (naam likho to save hoga)")
@@ -1004,18 +1148,29 @@ div[data-baseweb="popover"] ul {background:var(--card);}
 
 st.markdown(f"<style>:root{{{VARS}}}{STATIC_CSS}</style>", unsafe_allow_html=True)
 
-# ---------------------------------------------------------------- Naam ka gate
+# ---------------------------------------------------------------- Login / signup gate
 if not current_user():
     st.markdown(
         "<div class='hero'><h1>📚 Study Buddy</h1>"
-        "<p>Shuru karne ke liye apna naam likho. Isi naam se tumhari chat, quiz aur progress save hogi, "
-        "aur tutor tumhari kamzoriyan yaad rakhega.</p></div>",
+        "<p>Apne account mein login karo ya naya account banao, phir parhai shuru karo.</p></div>",
         unsafe_allow_html=True,
     )
-    with st.form("gate"):
-        st.text_input("Tumhara naam", key="gate_name", placeholder="jaise ayesha")
-        st.form_submit_button("🚀 Shuru karo", on_click=start_with_name)
-    st.caption("Ye password nahi, sirf pehchan hai. Wahi naam dobara likho to purani history wapas aa jayegi.")
+    if st.session_state.auth_error:
+        st.error(st.session_state.auth_error)
+    if st.session_state.auth_notice:
+        st.info(st.session_state.auth_notice)
+    auth_mode = st.radio(
+        "Account action", ["Login", "Sign up"], horizontal=True,
+        key="auth_mode", label_visibility="collapsed",
+    )
+    with st.form("auth_form"):
+        st.text_input("Email", key="auth_email", placeholder="you@example.com")
+        st.text_input("Password", key="auth_password", type="password")
+        st.form_submit_button(
+            "🔐 Login" if auth_mode == "Login" else "✨ Account banao",
+            type="primary", on_click=submit_auth_form,
+        )
+    st.caption("Sign up ke baad Supabase ki verification email check karo.")
     st.stop()
 
 # ---------------------------------------------------------------- Dashboard
@@ -1161,7 +1316,7 @@ if (current_user() and not is_quiz and not st.session_state.messages
     if _sessions or _prog.get("topics"):
         show_welcome = True
         with st.container(border=True):
-            st.markdown(f"### 👋 Wapas khush aamdeed, {current_user()}!")
+            st.markdown(f"### 👋 Wapas khush aamdeed, {current_email().split('@')[0]}!")
             if _sessions:
                 st.markdown(f"**Aakhri baat:** {_sessions[0]['title']}")
             if _weak:
@@ -1274,11 +1429,11 @@ if prompt:
             with st.spinner("Study Buddy soch raha hai..."):
                 if img_bytes:
                     full = ask_image(prompt, img_bytes, img_mime, level, personality, language,
-                                     current_user(), st.session_state.session_id)
+                                     st.session_state.session_id)
                     st.session_state.img_n += 1  # uploader khali ho jaye
                 else:
                     full = ask_api(prompt, history, mode, level, personality, language, round_no,
-                                   current_user(), st.session_state.session_id)
+                                   st.session_state.session_id)
             verdict, body = strip_marker(full)
             if MODES[mode] != "quiz":
                 verdict = None  # score sirf Quiz mode mein count hoga

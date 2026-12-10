@@ -4,11 +4,12 @@ import os
 from datetime import datetime
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from api.auth import get_current_user_id
 import pipeline.db as dbmod
 import pipeline.notes as notesmod
 import pipeline.progress as progress
@@ -34,7 +35,6 @@ class ChatRequest(BaseModel):
     mode: str = "samjhao"
     personality: str = "friendly"
     reteach_round: int = Field(default=0, ge=0, le=10)
-    user: str | None = None  # naam likha ho to chat MongoDB mein save hoti hai
     session_id: str | None = None
 
 
@@ -53,7 +53,6 @@ class ImageChatRequest(BaseModel):
     language: str = "roman_urdu"
     level: str = "Beginner"
     personality: str = "friendly"
-    user: str | None = None
     session_id: str | None = None
 
 
@@ -69,7 +68,6 @@ class SpeakRequest(BaseModel):
 
 class NotesRequest(BaseModel):
     topic: str | None = None
-    user: str | None = None
     chat: list[Turn] = []
     language: str = "roman_urdu"
     level: str = "Beginner"
@@ -83,7 +81,6 @@ class QuizRequest(BaseModel):
 
 
 class QuizResultIn(BaseModel):
-    user: str = Field(min_length=1)
     topic: str = Field(min_length=1)
     level: str = "Beginner"
     correct: int = Field(ge=0)
@@ -91,12 +88,10 @@ class QuizResultIn(BaseModel):
     details: list[dict] = []
 
 
-def student_context(user) -> str:
-    """Naam ho to database se student ka khulasa (kamzor topics, haal ke sawal)."""
-    if not user:
-        return ""
-    stats = progress.topic_stats(dbmod.get_all_quiz_results(user))
-    return build_student_context(stats, dbmod.get_recent_questions(user))
+def student_context(user_id: str) -> str:
+    """Authenticated student ka khulasa (kamzor topics, haal ke sawal)."""
+    stats = progress.topic_stats(dbmod.get_all_quiz_results(user_id))
+    return build_student_context(stats, dbmod.get_recent_questions(user_id))
 
 
 def get_llm():
@@ -132,13 +127,13 @@ def db_health():
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest):
+def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
     msgs = [
         SystemMessage(
             build_system_prompt(
                 req.language, req.level, req.mode,
                 personality=req.personality, reteach_round=req.reteach_round,
-                student_context=student_context(req.user),
+                student_context=student_context(user_id),
             )
         )
     ]
@@ -148,20 +143,19 @@ def chat(req: ChatRequest):
         msgs.append(HumanMessage(t.content) if t.role == "user" else AIMessage(t.content))
     msgs.append(HumanMessage(f"{req.message}\n\n{language_reminder(req.language)}"))
     reply = extract_text(get_llm().invoke(msgs).content)
-    if req.user:
-        dbmod.save_chat_turn(req.user, req.session_id, req.message, reply, req.mode)
+    dbmod.save_chat_turn(user_id, req.session_id, req.message, reply, req.mode)
     return ChatResponse(reply=reply)
 
 
 @app.post("/chat/image", response_model=ChatResponse)
-def chat_image(req: ImageChatRequest):
+def chat_image(req: ImageChatRequest, user_id: str = Depends(get_current_user_id)):
     if req.mime_type not in ALLOWED_IMAGE_TYPES:
         raise HTTPException(status_code=422, detail="Sirf PNG, JPEG ya WEBP image chalegi")
     if len(req.image_base64) > MAX_IMAGE_B64:
         raise HTTPException(status_code=413, detail="Image bohat bari hai (5 MB se kam rakho)")
     system = build_system_prompt(
         req.language, req.level, "samjhao", personality=req.personality,
-        student_context=student_context(req.user),
+        student_context=student_context(user_id),
     )
     system += " " + VISION_RULES
     content = [
@@ -170,24 +164,23 @@ def chat_image(req: ImageChatRequest):
     ]
     msgs = [SystemMessage(system), HumanMessage(content=content)]
     reply = extract_text(get_llm().invoke(msgs).content)
-    if req.user:
-        dbmod.save_chat_turn(req.user, req.session_id, f"🖼️ {req.message}", reply, "image")
+    dbmod.save_chat_turn(user_id, req.session_id, f"🖼️ {req.message}", reply, "image")
     return ChatResponse(reply=reply)
 
 
 @app.get("/chat/sessions")
-def chat_sessions(user: str, limit: int = 10):
-    return {"user": dbmod.normalize_user(user), "sessions": dbmod.get_sessions(user, min(max(limit, 1), 30))}
+def chat_sessions(limit: int = 10, user_id: str = Depends(get_current_user_id)):
+    return {"sessions": dbmod.get_sessions(user_id, min(max(limit, 1), 30))}
 
 
 @app.get("/chat/session")
-def chat_session(user: str, session_id: str):
-    return {"messages": dbmod.get_session_messages(user, session_id)}
+def chat_session(session_id: str, user_id: str = Depends(get_current_user_id)):
+    return {"messages": dbmod.get_session_messages(user_id, session_id)}
 
 
 @app.get("/chat/history")
-def chat_history(user: str):
-    return {"user": dbmod.normalize_user(user), "messages": dbmod.get_last_session_messages(user)}
+def chat_history(user_id: str = Depends(get_current_user_id)):
+    return {"messages": dbmod.get_last_session_messages(user_id)}
 
 
 @app.post("/quiz/generate", response_model=Quiz)
@@ -207,18 +200,18 @@ def quiz_generate(req: QuizRequest):
 
 
 @app.post("/quiz/result")
-def quiz_result(body: QuizResultIn):
+def quiz_result(body: QuizResultIn, user_id: str = Depends(get_current_user_id)):
     if body.correct > body.total:
         raise HTTPException(status_code=422, detail="correct, total se zyada nahi ho sakta")
     saved = dbmod.save_quiz_result(
-        body.user, body.topic, body.level, body.correct, body.total, body.details
+        user_id, body.topic, body.level, body.correct, body.total, body.details
     )
     return {"saved": saved}
 
 
 @app.get("/quiz/history")
-def quiz_history(user: str, limit: int = 20):
-    return {"user": dbmod.normalize_user(user), "results": dbmod.get_quiz_history(user, limit)}
+def quiz_history(limit: int = 20, user_id: str = Depends(get_current_user_id)):
+    return {"results": dbmod.get_quiz_history(user_id, limit)}
 
 
 @app.post("/voice/transcribe")
@@ -253,16 +246,16 @@ async def voice_speak(req: SpeakRequest):
 
 
 @app.get("/progress/summary")
-def progress_summary(user: str):
-    results = dbmod.get_all_quiz_results(user)
+def progress_summary(user_id: str = Depends(get_current_user_id)):
+    results = dbmod.get_all_quiz_results(user_id)
     stats = progress.topic_stats(results)
     return {
-        "user": dbmod.normalize_user(user),
+        "user_id": user_id,
         "overall": progress.overall(stats),
         "topics": stats,
         "weak": [s for s in stats if s["status"] == "weak"],
         "plan": progress.revision_plan(stats),
-        "streak": progress.streak_info(dbmod.get_activity_dates(user)),
+        "streak": progress.streak_info(dbmod.get_activity_dates(user_id)),
         "recent": [
             {k: r.get(k) for k in ("topic", "percent", "correct", "total", "created_at")}
             for r in results[:20]
@@ -282,15 +275,15 @@ def _notes_source(req: NotesRequest) -> str:
 
 
 @app.post("/notes/generate")
-def notes_generate(req: NotesRequest):
+def notes_generate(req: NotesRequest, user_id: str = Depends(get_current_user_id)):
     source = _notes_source(req)
     if not source:
         raise HTTPException(status_code=422, detail="Topic ya chat chahiye")
     msgs = [
         SystemMessage(
             notesmod.build_notes_prompt(req.language, req.level)
-            + (" Student ke kamzor topics hon to unhein zyada tafseel se samjhao. " + student_context(req.user)
-               if req.user else "")
+            + " Student ke kamzor topics hon to unhein zyada tafseel se samjhao. "
+            + student_context(user_id)
         ),
         HumanMessage(source),
     ]
