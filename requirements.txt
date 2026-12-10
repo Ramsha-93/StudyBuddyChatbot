@@ -9,7 +9,8 @@ langchain-google-genai
 langsmith
 pytest
 httpx
-pymongo[srv]
+pymongo
+dnspython
 edge-tts
 google-genai
 reportlab
