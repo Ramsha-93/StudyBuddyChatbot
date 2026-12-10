@@ -1,6 +1,7 @@
 import io
 import base64
 import inspect
+import json
 import math
 import os
 import re
@@ -12,6 +13,7 @@ from datetime import date
 
 import requests
 import streamlit as st
+import extra_streamlit_components as stx
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -197,6 +199,14 @@ def make_wav(kind):
     return buf.getvalue()
 
 
+def queue_parrot_sound(kind):
+    st.session_state.sound_seq += 1
+    st.session_state.sound = {
+        "kind": kind,
+        "seq": st.session_state.sound_seq,
+    }
+
+
 st.set_page_config(page_title="Study Buddy Bot", page_icon="📚", layout="centered")
 
 # ---------------------------------------------------------------- State
@@ -224,6 +234,12 @@ st.session_state.setdefault("auth_expires_at", 0)
 st.session_state.setdefault("auth_mode", "Login")
 st.session_state.setdefault("auth_error", None)
 st.session_state.setdefault("auth_notice", None)
+st.session_state.setdefault("auth_name", "")
+st.session_state.setdefault("sound_seq", 0)
+
+
+cookie_manager = stx.CookieManager()
+AUTH_COOKIE = "study_buddy_auth"
 
 
 # ---------------------------------------------------------------- API client
@@ -264,12 +280,28 @@ def store_auth_session(data):
     access_token = data.get("access_token")
     if not access_token or not user.get("id"):
         raise SupabaseAuthError("Login session nahi mili. Email verify karke dobara login karo.")
-    st.session_state.auth_user = {"id": str(user["id"]), "email": user.get("email", "")}
+    metadata = user.get("user_metadata") or {}
+    name = str(metadata.get("full_name") or metadata.get("name") or "").strip()
+    st.session_state.auth_user = {
+        "id": str(user["id"]),
+        "email": user.get("email", ""),
+        "name": name,
+    }
     st.session_state.access_token = access_token
     st.session_state.refresh_token = data.get("refresh_token")
     st.session_state.auth_expires_at = time.time() + int(data.get("expires_in", 3600))
     st.session_state.auth_error = None
     st.session_state.auth_notice = None
+    cookie_manager.set(
+        AUTH_COOKIE,
+        json.dumps({
+            "access_token": access_token,
+            "refresh_token": data.get("refresh_token"),
+            "expires_at": st.session_state.auth_expires_at,
+            "user": st.session_state.auth_user,
+        }),
+        key="store-auth-cookie",
+    )
 
 
 def clear_auth_session():
@@ -277,6 +309,7 @@ def clear_auth_session():
     st.session_state.access_token = None
     st.session_state.refresh_token = None
     st.session_state.auth_expires_at = 0
+    cookie_manager.delete(AUTH_COOKIE, key="clear-auth-cookie")
 
 
 def refresh_auth_session():
@@ -305,19 +338,29 @@ def refresh_auth_session():
 def submit_auth_form():
     email = (st.session_state.get("auth_email") or "").strip()
     password = st.session_state.get("auth_password") or ""
+    name = (st.session_state.get("auth_name") or "").strip()
     mode = st.session_state.get("auth_mode", "Login")
     st.session_state.auth_error = None
     st.session_state.auth_notice = None
     if not email or not password:
         st.session_state.auth_error = "Email aur password dono likho."
+    elif mode == "Sign up" and not name:
+        st.session_state.auth_error = "Account banane ke liye apna naam likho."
     else:
         endpoint = "signup" if mode == "Sign up" else "token?grant_type=password"
+        payload = {"email": email, "password": password}
+        if mode == "Sign up":
+            payload["data"] = {"full_name": name}
         try:
-            data = supabase_auth_request(endpoint, {"email": email, "password": password})
-            if data.get("access_token"):
+            data = supabase_auth_request(endpoint, payload)
+            if mode == "Sign up":
+                clear_auth_session()
+                st.session_state.auth_mode = "Login"
+                st.session_state.auth_notice = "Account ban gaya. Ab apni email aur password se login karo."
+                if not data.get("access_token"):
+                    st.session_state.auth_notice = "Account ban gaya. Email verify karo, phir login karo."
+            elif data.get("access_token"):
                 store_auth_session(data)
-            elif mode == "Sign up":
-                st.session_state.auth_notice = "Email verify karo, phir login karo."
             else:
                 st.session_state.auth_error = "Login session nahi mili. Email verify karke dobara try karo."
         except SupabaseAuthError as exc:
@@ -397,6 +440,32 @@ def current_email():
     return user.get("email", "")
 
 
+def current_name():
+    user = st.session_state.get("auth_user") or {}
+    return user.get("name") or user.get("email", "").split("@")[0]
+
+
+def restore_auth_session():
+    if st.session_state.get("auth_user"):
+        return
+    cookies = cookie_manager.get_all()
+    if not cookies or AUTH_COOKIE not in cookies:
+        return
+    try:
+        saved = json.loads(cookies[AUTH_COOKIE])
+        access_token = saved.get("access_token")
+        refresh_token = saved.get("refresh_token")
+        user = saved.get("user") or {}
+        if access_token and user.get("id"):
+            st.session_state.auth_user = user
+            st.session_state.access_token = access_token
+            st.session_state.refresh_token = refresh_token
+            st.session_state.auth_expires_at = float(saved.get("expires_at") or 0)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        cookie_manager.delete(AUTH_COOKIE, key="remove-invalid-auth-cookie")
+
+
+restore_auth_session()
 refresh_auth_session()
 
 
@@ -634,7 +703,7 @@ def react_to_quiz_answer(question_index):
         "kind": "correct" if correct else "wrong",
         "n": st.session_state.parrot["n"] + 1,
     }
-    st.session_state.sound = "happy" if correct else "sad"
+    queue_parrot_sound("happy" if correct else "sad")
 
 
 def submit_quiz():
@@ -677,7 +746,7 @@ def submit_quiz():
         "kind": "correct" if good else "wrong",
         "n": st.session_state.parrot["n"] + 1,
     }
-    st.session_state.sound = "happy" if good else "sad"
+    queue_parrot_sound("happy" if good else "sad")
 
 
 def reset_quiz():
@@ -735,7 +804,7 @@ def set_pending(text):
 
 
 def test_sound():
-    st.session_state.sound = "happy"
+    queue_parrot_sound("happy")
 
 
 def clear_chat():
@@ -793,7 +862,7 @@ with st.sidebar:
 
     st.markdown("<div class='section-label'>👤 Account</div>", unsafe_allow_html=True)
     if current_user():
-        st.caption(current_email())
+        st.caption(f"{current_name()} ({current_email()})")
         st.button("Log out", key="logout_button", on_click=sign_out)
     else:
         st.caption("Chat aur progress save karne ke liye login karo.")
@@ -1164,6 +1233,8 @@ if not current_user():
         key="auth_mode", label_visibility="collapsed",
     )
     with st.form("auth_form"):
+        if auth_mode == "Sign up":
+            st.text_input("Naam", key="auth_name", placeholder="Aapka naam")
         st.text_input("Email", key="auth_email", placeholder="you@example.com")
         st.text_input("Password", key="auth_password", type="password")
         st.form_submit_button(
@@ -1222,8 +1293,18 @@ parrot_slot.markdown(parrot_html(pst["mood"], pst["kind"], pst["n"]), unsafe_all
 
 snd = st.session_state.pop("sound", None)
 if snd and sound_on:
+    snd_kind = snd.get("kind") if isinstance(snd, dict) else snd
+    snd_seq = snd.get("seq", st.session_state.sound_seq) if isinstance(snd, dict) else st.session_state.sound_seq
     try:
-        st.audio(make_wav(snd), format="audio/wav", autoplay=True)
+        try:
+            st.audio(
+                make_wav(snd_kind),
+                format="audio/wav",
+                autoplay=True,
+                key=f"parrot_sound_{snd_seq}",
+            )
+        except TypeError:
+            st.audio(make_wav(snd_kind), format="audio/wav", autoplay=True)
     except TypeError:
         pass  # purana Streamlit: autoplay support nahi
 
@@ -1461,7 +1542,7 @@ if prompt:
             else:
                 mood, kind, sound = "happy", ("reteach" if round_no else "answer"), "chirp"
             st.session_state.parrot = {"mood": mood, "kind": kind, "n": pst["n"] + 1}
-            st.session_state.sound = sound
+            queue_parrot_sound(sound)
         except Exception as e:
             if isinstance(e, requests.exceptions.ConnectionError):
                 st.error("API se connect nahi ho paya. Kya `uvicorn api.main:app --reload` chal raha hai?")
@@ -1469,7 +1550,7 @@ if prompt:
                 st.error(f"Kuch masla ho gaya: {e}")
             st.session_state.messages.pop()
             st.session_state.parrot = {"mood": "sad", "kind": "error", "n": pst["n"] + 1}
-            st.session_state.sound = "sad"
+            queue_parrot_sound("sad")
             parrot_slot.markdown(parrot_html("sad", "error", pst["n"] + 1), unsafe_allow_html=True)
             st.stop()
     st.rerun()
