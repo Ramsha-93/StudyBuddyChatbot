@@ -56,17 +56,21 @@ def test_chat_passes_student_context_to_tutor(monkeypatch):
     monkeypatch.setattr(db, "get_all_quiz_results",
                         lambda user, limit=200: [{"topic": "Functions", "correct": 1, "total": 5}])
     monkeypatch.setattr(db, "get_recent_questions", lambda user, limit=5: ["Loop kya hai?"])
-    r = client.post("/chat", json={"message": "Salam", "user": "ayesha"})
+    r = client.post("/chat", json={"message": "Salam"})
     assert r.status_code == 200
     system = fake.seen[0].content
     assert "Kamzor topics: Functions (20%)" in system and "Loop kya hai?" in system
 
 
-def test_chat_without_user_has_no_context(monkeypatch):
+def test_chat_uses_authenticated_user_without_client_identity(monkeypatch):
     fake = FakeLLM()
     monkeypatch.setattr(main, "get_llm", lambda: fake)
-    assert client.post("/chat", json={"message": "Salam"}).status_code == 200
-    assert "Student ke baare mein" not in fake.seen[0].content
+    monkeypatch.setattr(db, "get_db", lambda: None)
+    monkeypatch.setattr(db, "get_all_quiz_results",
+                        lambda user, limit=200: [{"topic": user, "correct": 1, "total": 5}])
+    r = client.post("/chat", json={"message": "Salam", "user": "attacker-selected-user"})
+    assert r.status_code == 200
+    assert "Kamzor topics: test-user (20%)" in fake.seen[0].content
 
 
 def test_recent_questions_without_db(monkeypatch):

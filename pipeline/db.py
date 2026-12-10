@@ -31,9 +31,9 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def make_quiz_record(user, topic, level, correct, total, details=None) -> dict:
+def make_quiz_record(user_id, topic, level, correct, total, details=None) -> dict:
     return {
-        "user": normalize_user(user),
+        "user_id": str(user_id),
         "topic": (topic or "").strip(),
         "level": level,
         "correct": correct,
@@ -44,9 +44,9 @@ def make_quiz_record(user, topic, level, correct, total, details=None) -> dict:
     }
 
 
-def make_chat_record(user, session_id, role, content, mode=None) -> dict:
+def make_chat_record(user_id, session_id, role, content, mode=None) -> dict:
     return {
-        "user": normalize_user(user),
+        "user_id": str(user_id),
         "session_id": session_id or "default",
         "role": role,
         "content": content,
@@ -66,8 +66,8 @@ def _client():
         client = MongoClient(uri, serverSelectionTimeoutMS=5000)
         client.admin.command("ping")
         db = client[DB_NAME]
-        db.chats.create_index([("user", 1), ("created_at", -1)])
-        db.quiz_results.create_index([("user", 1), ("created_at", -1)])
+        db.chats.create_index([("user_id", 1), ("created_at", -1)])
+        db.quiz_results.create_index([("user_id", 1), ("created_at", -1)])
         return client
     except Exception as e:  # noqa: BLE001
         print(f"[db] MongoDB se connect nahi ho paya: {e}")
@@ -79,25 +79,25 @@ def get_db():
     return client[DB_NAME] if client is not None else None
 
 
-def save_quiz_result(user, topic, level, correct, total, details=None) -> bool:
+def save_quiz_result(user_id, topic, level, correct, total, details=None) -> bool:
     db = get_db()
     if db is None:
         return False
     try:
-        db.quiz_results.insert_one(make_quiz_record(user, topic, level, correct, total, details))
+        db.quiz_results.insert_one(make_quiz_record(user_id, topic, level, correct, total, details))
         return True
     except Exception as e:  # noqa: BLE001
         print(f"[db] quiz result save nahi hua: {e}")
         return False
 
 
-def get_quiz_history(user, limit=20) -> list:
+def get_quiz_history(user_id, limit=20) -> list:
     db = get_db()
     if db is None:
         return []
     try:
         cur = (
-            db.quiz_results.find({"user": normalize_user(user)}, {"_id": 0, "details": 0})
+            db.quiz_results.find({"user_id": str(user_id)}, {"_id": 0, "details": 0})
             .sort("created_at", -1)
             .limit(limit)
         )
@@ -107,15 +107,15 @@ def get_quiz_history(user, limit=20) -> list:
         return []
 
 
-def save_chat_turn(user, session_id, user_text, reply_text, mode=None) -> bool:
+def save_chat_turn(user_id, session_id, user_text, reply_text, mode=None) -> bool:
     db = get_db()
     if db is None:
         return False
     try:
         db.chats.insert_many(
             [
-                make_chat_record(user, session_id, "user", user_text, mode),
-                make_chat_record(user, session_id, "assistant", clean_for_storage(reply_text), mode),
+                make_chat_record(user_id, session_id, "user", user_text, mode),
+                make_chat_record(user_id, session_id, "assistant", clean_for_storage(reply_text), mode),
             ]
         )
         return True
@@ -124,18 +124,18 @@ def save_chat_turn(user, session_id, user_text, reply_text, mode=None) -> bool:
         return False
 
 
-def get_last_session_messages(user, limit=60) -> list:
+def get_last_session_messages(user_id, limit=60) -> list:
     """User ki sab se aakhri chat session ke messages, purane se naye."""
     db = get_db()
     if db is None:
         return []
     try:
-        u = normalize_user(user)
-        last = db.chats.find_one({"user": u}, sort=[("created_at", -1)])
+        u = str(user_id)
+        last = db.chats.find_one({"user_id": u}, sort=[("created_at", -1)])
         if not last:
             return []
         cur = (
-            db.chats.find({"user": u, "session_id": last["session_id"]}, {"_id": 0})
+            db.chats.find({"user_id": u, "session_id": last["session_id"]}, {"_id": 0})
             .sort("created_at", 1)
             .limit(limit)
         )
@@ -145,14 +145,14 @@ def get_last_session_messages(user, limit=60) -> list:
         return []
 
 
-def get_all_quiz_results(user, limit=200) -> list:
+def get_all_quiz_results(user_id, limit=200) -> list:
     """Analysis ke liye saare quiz results (details ke baghair)."""
     db = get_db()
     if db is None:
         return []
     try:
         cur = (
-            db.quiz_results.find({"user": normalize_user(user)}, {"_id": 0, "details": 0})
+            db.quiz_results.find({"user_id": str(user_id)}, {"_id": 0, "details": 0})
             .sort("created_at", -1)
             .limit(limit)
         )
@@ -162,7 +162,7 @@ def get_all_quiz_results(user, limit=200) -> list:
         return []
 
 
-def get_recent_questions(user, limit=5) -> list:
+def get_recent_questions(user_id, limit=5) -> list:
     """Student ke haal ke sawal (tutor ko context dene ke liye)."""
     from pipeline.context import pick_recent_questions
 
@@ -171,7 +171,7 @@ def get_recent_questions(user, limit=5) -> list:
         return []
     try:
         cur = (
-            db.chats.find({"user": normalize_user(user), "role": "user"}, {"_id": 0, "content": 1})
+            db.chats.find({"user_id": str(user_id), "role": "user"}, {"_id": 0, "content": 1})
             .sort("created_at", -1)
             .limit(limit * 4)
         )
@@ -188,7 +188,7 @@ def make_session_title(text, limit=50) -> str:
     return line if len(line) <= limit else line[: limit - 3] + "..."
 
 
-def get_sessions(user, limit=10) -> list:
+def get_sessions(user_id, limit=10) -> list:
     """Student ki purani baat-cheet ki list (nayi pehle)."""
     db = get_db()
     if db is None:
@@ -196,7 +196,7 @@ def get_sessions(user, limit=10) -> list:
     try:
         rows = db.chats.aggregate(
             [
-                {"$match": {"user": normalize_user(user)}},
+                {"$match": {"user_id": str(user_id)}},
                 {"$sort": {"created_at": 1}},
                 {
                     "$group": {
@@ -225,13 +225,13 @@ def get_sessions(user, limit=10) -> list:
         return []
 
 
-def get_session_messages(user, session_id, limit=100) -> list:
+def get_session_messages(user_id, session_id, limit=100) -> list:
     db = get_db()
     if db is None:
         return []
     try:
         cur = (
-            db.chats.find({"user": normalize_user(user), "session_id": session_id}, {"_id": 0})
+            db.chats.find({"user_id": str(user_id), "session_id": session_id}, {"_id": 0})
             .sort("created_at", 1)
             .limit(limit)
         )
@@ -241,15 +241,15 @@ def get_session_messages(user, session_id, limit=100) -> list:
         return []
 
 
-def get_activity_dates(user, limit=1000) -> list:
+def get_activity_dates(user_id, limit=1000) -> list:
     """Un dinon ke waqt jab student ne sawal poochha ya quiz diya (streak ke liye)."""
     db = get_db()
     if db is None:
         return []
     try:
-        u = normalize_user(user)
-        chats = db.chats.find({"user": u, "role": "user"}, {"_id": 0, "created_at": 1}).limit(limit)
-        quizzes = db.quiz_results.find({"user": u}, {"_id": 0, "created_at": 1}).limit(limit)
+        u = str(user_id)
+        chats = db.chats.find({"user_id": u, "role": "user"}, {"_id": 0, "created_at": 1}).limit(limit)
+        quizzes = db.quiz_results.find({"user_id": u}, {"_id": 0, "created_at": 1}).limit(limit)
         return [d["created_at"] for d in list(chats) + list(quizzes) if d.get("created_at")]
     except Exception as e:  # noqa: BLE001
         print(f"[db] activity dates nahi mile: {e}")
